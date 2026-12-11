@@ -4,9 +4,8 @@
 - **Thư mục dự án:** `D:\gemini\komarig`
 - **Bản gốc:** KomaRig v1.0.0 (MIT, `haskaomni/koma-rig`)
 - **Phạm vi:** Timeline Workspace, bộ thông số Live2D mở rộng, Rig Pins, Audio, Camera, xuất video/PNG
-- **Kiểm chứng:** `npm run typecheck` PASS, `npm run build` PASS (lần chạy cuối ~450ms)
-
-> Lưu ý: máy chưa có `git`, nên không có diff tự động. Báo cáo này lập từ lịch sử thay đổi trong phiên làm việc. Nên chạy `git init` + commit để có mốc đối chiếu cho đợt sau (xem mục 7).
+- **Kiểm chứng:** `npm run typecheck` PASS, `npm run build` PASS (lần chạy cuối `449ms`)
+- **Mốc Git (Baseline V2):** đã khởi tạo Git local tại `D:\gemini\komarig`, nhánh `master`, root commit **`6d2f106`** (76 file). Từ đợt nâng cấp sau có thể dùng `git diff 6d2f106 --stat` để đối chiếu từng dòng sửa.
 
 ---
 
@@ -100,21 +99,21 @@ Tất cả đọc bằng `?? giá trị mặc định`, nên model và preset c�
 
 ## 3. Bảng đối chiếu file
 
-| File | Trạng thái | Nội dung chính |
-| :--- | :--- | :--- |
-| `src/engine/timelineEngine.ts` | **Mới** | Kiểu dữ liệu, `PARAM_META`, `evaluateTimeline`, preset, macro, lưu trữ |
-| `src/engine/audioTimeline.ts` | **Mới** | Giải mã audio, waveform, phát hiện đỉnh, player |
-| `src/components/TimelinePanel.tsx` | **Mới** | Giao diện timeline, kéo thả, xuất |
-| `src/components/TimelineSidebar.tsx` | **Mới** | Presets, Pins, Parts, cài đặt sân khấu |
-| `src/components/ui/Tip.tsx` | **Mới** | Tooltip trễ |
-| `src/types/rig.ts` | Sửa | Thêm param, `CustomRigPin`, `waistPivot`, `ultraMesh` |
-| `src/engine/presets.ts` | Sửa | Mặc định cho param mới |
-| `src/engine/live2dRenderer.ts` | Sửa | Ngũ quan, hông, Rig Pin, Ultra Mesh, visibility, GPU |
-| `src/components/Live2DStage.tsx` | Sửa | Nội suy param mới, camera track, overlay Pin, export PNG |
-| `src/components/ParamSidebar.tsx` | Sửa (viết lại) | Accordion, kéo thả, bind, ô số |
-| `src/utils/stageRecorder.ts` | Sửa | Alpha, audio, 60fps, PNG Sequence |
-| `src/utils/rigArchive.ts` | Sửa | Xuất `customPins` |
-| `src/App.tsx` | Sửa lớn | Tab, layout split, timeline state, phím tắt, audio, macro, Pin |
+| File | Trạng thái | Quy mô | Nội dung chính |
+| :--- | :--- | :---: | :--- |
+| `src/engine/timelineEngine.ts` | **Mới** | 452 dòng | Kiểu dữ liệu, `PARAM_META`, `evaluateTimeline`, preset, macro, lưu trữ |
+| `src/engine/audioTimeline.ts` | **Mới** | 155 dòng | Giải mã audio, waveform, phát hiện đỉnh, player |
+| `src/components/TimelinePanel.tsx` | **Mới** | 1.392 dòng | Giao diện timeline, kéo thả, nam châm, xuất video/PNG |
+| `src/components/TimelineSidebar.tsx` | **Mới** | 440 dòng | Presets, Pins, Parts, cài đặt sân khấu & Ultra 2× |
+| `src/components/ui/Tip.tsx` | **Mới** | 69 dòng | Tooltip portal trễ ~600ms |
+| `src/types/rig.ts` | Sửa | 227 dòng | Thêm 16 param, `CustomRigPin`, `waistPivot`, `ultraMesh` |
+| `src/engine/presets.ts` | Sửa | 223 dòng | Mặc định `0`/`1` cho param mới |
+| `src/engine/live2dRenderer.ts` | Sửa | 1.216 dòng | Ngũ quan, hông, Rig Pin Gaussian, Ultra Mesh 2×, visibility, GPU |
+| `src/components/Live2DStage.tsx` | Sửa | 926 dòng | Nội suy param mới, camera track, overlay Pin, export PNG Sequence |
+| `src/components/ParamSidebar.tsx` | Sửa (viết lại) | 805 dòng | Accordion, kéo thả `⋮⋮`, bind clip, ô nhập số, double-click reset |
+| `src/utils/stageRecorder.ts` | Sửa | 586 dòng | WebM Alpha, ghép audio, 60fps 18Mbps, PNG Sequence ZIP |
+| `src/utils/rigArchive.ts` | Sửa | 524 dòng | Lưu kèm `customPins` khi xuất `.zip` |
+| `src/App.tsx` | Sửa lớn | 3.102 dòng | Tab Studio/Timeline, Portrait Split, phím tắt, audio, macro, Pin |
 
 ---
 
@@ -157,7 +156,7 @@ Tất cả đọc bằng `?? giá trị mặc định`, nên model và preset c�
 ## 7. Kế hoạch đợt nâng cấp tiếp theo (đề xuất)
 
 ### Ưu tiên cao
-1. **Khởi tạo `git`** và commit mốc hiện tại để có diff đối chiếu.
+1. ~~**Khởi tạo `git`** và commit mốc hiện tại để có diff đối chiếu.~~ *(Đã xong: commit `6d2f106` trên `master` — từ đợt sau chỉ cần `git checkout -b v3-...` rồi `git diff 6d2f106`.)*
 2. **Kiểm thử thực tế** theo mục 6 và sửa lỗi phát sinh.
 3. **Khóa vùng crop khi xuất** theo toàn bộ đường đi của camera track.
 4. **UI tạo clip Layer Visibility** (bật/tắt part theo thời gian).
