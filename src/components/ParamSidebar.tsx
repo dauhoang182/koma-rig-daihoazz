@@ -1,0 +1,805 @@
+import React, { useState } from 'react';
+import {
+  RotateCcw,
+  Sliders,
+  Wind,
+  Smile,
+  X,
+  GripVertical,
+  ChevronDown,
+  ChevronRight,
+  Link2,
+  Unlink2,
+  Sparkles,
+  Camera,
+  Activity,
+} from 'lucide-react';
+import type { RigParams } from '../types/rig';
+import { useI18n } from '../i18n/I18nContext';
+import { DEFAULT_RIG_PARAMS } from '../engine/presets';
+import { Tip } from './ui/Tip';
+
+interface ParamSidebarProps {
+  params: RigParams;
+  liveParams: RigParams;
+  onParamChange: <K extends keyof RigParams>(key: K, value: RigParams[K]) => void;
+  onResetParams: () => void;
+  className?: string;
+  onClose?: () => void;
+  activeClipBadge?: {
+    label: string;
+    color: string;
+    rangeText: string;
+    boundKeys: Set<keyof RigParams>;
+  } | null;
+  preferManualReadout?: boolean;
+  enableDragToTimeline?: boolean;
+  showCameraSection?: boolean;
+  onToggleBindParam?: (key: keyof RigParams) => void;
+}
+
+type InspectorTab = 'face' | 'physics' | 'all';
+
+interface FaderRowProps {
+  paramKey: keyof RigParams;
+  label: string;
+  paramCode: string;
+  value: number;
+  liveValue?: number;
+  min: number;
+  max: number;
+  step: number;
+  decimals?: number;
+  warm?: boolean;
+  boundInClip?: boolean;
+  clipColor?: string;
+  showBindToggle?: boolean;
+  draggableToTimeline?: boolean;
+  onToggleBind?: () => void;
+  onChange: (val: number) => void;
+}
+
+const FaderRow: React.FC<FaderRowProps> = ({
+  paramKey,
+  label,
+  paramCode,
+  value,
+  liveValue,
+  min,
+  max,
+  step,
+  decimals = 2,
+  warm = false,
+  boundInClip = false,
+  clipColor = '#254EDB',
+  showBindToggle = false,
+  draggableToTimeline = false,
+  onToggleBind,
+  onChange,
+}) => {
+  const displayVal = liveValue !== undefined ? liveValue : value;
+  const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+  const hasCenterZero = min < 0 && max > 0;
+  const zeroPct = hasCenterZero ? ((0 - min) / (max - min)) * 100 : 0;
+  const fillColor = warm ? '#E85D2A' : '#254EDB';
+  const defaultVal = DEFAULT_RIG_PARAMS[paramKey] ?? 0;
+
+  const trackBg = hasCenterZero
+    ? `linear-gradient(to right, #E5E0D7 0%, #E5E0D7 ${Math.min(zeroPct, pct)}%, ${fillColor} ${Math.min(
+        zeroPct,
+        pct
+      )}%, ${fillColor} ${Math.max(zeroPct, pct)}%, #E5E0D7 ${Math.max(zeroPct, pct)}%, #E5E0D7 100%)`
+    : `linear-gradient(to right, ${fillColor} 0%, ${fillColor} ${pct}%, #E5E0D7 ${pct}%, #E5E0D7 100%)`;
+
+  const resetOne = () => onChange(defaultVal);
+
+  return (
+    <div className="py-1">
+      <div
+        draggable={draggableToTimeline}
+        onDoubleClick={resetOne}
+        onDragStart={(e) => {
+          if (!draggableToTimeline) return;
+          e.dataTransfer.setData('application/x-komarig-param', paramKey);
+          e.dataTransfer.setData('text/plain', paramKey);
+          e.dataTransfer.effectAllowed = 'copy';
+        }}
+        className={`flex items-center justify-between mb-0.5 rounded ${
+          draggableToTimeline ? 'cursor-grab active:cursor-grabbing hover:bg-[#F3F6FE] px-0.5 -mx-0.5' : ''
+        }`}
+      >
+        <div className="flex items-center gap-1 min-w-0">
+          {draggableToTimeline && <GripVertical className="w-3 h-3 text-[#B5AEA2] shrink-0" />}
+          {showBindToggle && (
+            <Tip text={boundInClip ? 'Gỡ khỏi clip' : 'Gắn vào clip'}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleBind?.();
+                }}
+                style={boundInClip ? { backgroundColor: clipColor } : undefined}
+                className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[9px] font-bold transition cursor-pointer shrink-0 ${
+                  boundInClip
+                    ? 'text-white'
+                    : 'border border-[#D5CFC3] bg-white text-[#8C867C] hover:border-[#254EDB] hover:text-[#254EDB]'
+                }`}
+              >
+                {boundInClip ? '✓' : '+'}
+              </button>
+            </Tip>
+          )}
+          <span className="text-[11.5px] font-medium text-[#2A2825] truncate">{label}</span>
+          <span className="text-[9px] font-mono-num text-[#9B958B] truncate">{paramCode}</span>
+        </div>
+
+        <input
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          value={Number(displayVal.toFixed(decimals))}
+          onChange={(e) => {
+            const parsed = parseFloat(e.target.value);
+            if (!Number.isNaN(parsed)) {
+              onChange(Math.max(min, Math.min(max, parsed)));
+            }
+          }}
+          className="font-mono-num text-[10.5px] font-medium text-[#1A1917] bg-[#F2EFE8] border border-[#E4DFD5] focus:border-[#254EDB] focus:bg-white rounded px-1 py-0.5 w-[48px] text-right focus:outline-none"
+        />
+      </div>
+      <div className="relative flex items-center">
+        {hasCenterZero && (
+          <div
+            className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-[1px] h-2.5 bg-[#B8B1A5]"
+            style={{ left: `${zeroPct}%` }}
+          />
+        )}
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onDoubleClick={resetOne}
+          onChange={(e) => {
+            const nextVal = parseFloat(e.target.value);
+            if ((e.nativeEvent as MouseEvent).shiftKey) {
+              const fine = value + (nextVal - value) * 0.25;
+              onChange(Math.max(min, Math.min(max, Number(fine.toFixed(3)))));
+            } else {
+              onChange(nextVal);
+            }
+          }}
+          className={`atelier-slider ${warm ? 'atelier-slider-warm' : ''}`}
+          style={{ background: trackBg }}
+        />
+      </div>
+    </div>
+  );
+};
+
+interface SectionCardProps {
+  id: string;
+  title: string;
+  colorClass: string;
+  icon: React.ReactNode;
+  rightBadge?: React.ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}
+
+const SectionCard: React.FC<SectionCardProps> = ({
+  title,
+  colorClass,
+  icon,
+  rightBadge,
+  open,
+  onToggle,
+  children,
+}) => (
+  <section className="rounded-xl border border-[#E5E0D6] bg-white px-3 py-2.5 shadow-[0_1px_2px_rgba(26,25,23,0.03)]">
+    <div
+      onClick={onToggle}
+      className={`flex items-center justify-between cursor-pointer select-none ${open ? 'mb-1.5 pb-1.5 border-b border-[#F1EDE5]' : ''}`}
+    >
+      <h3 className={`text-[10.5px] font-semibold uppercase tracking-wider flex items-center gap-1.5 ${colorClass}`}>
+        {open ? <ChevronDown className="w-3 h-3 opacity-70" /> : <ChevronRight className="w-3 h-3 opacity-70" />}
+        {icon}
+        <span>{title}</span>
+      </h3>
+      {rightBadge && <div onClick={(e) => e.stopPropagation()}>{rightBadge}</div>}
+    </div>
+    {open && <div>{children}</div>}
+  </section>
+);
+
+const ACCORDION_KEY = 'komarig_param_sections_v2';
+
+function loadSections(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(ACCORDION_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  return {
+    head: true,
+    face: true,
+    facialExt: false,
+    hip: true,
+    physics: true,
+    camera: false,
+  };
+}
+
+export const ParamSidebar: React.FC<ParamSidebarProps> = ({
+  params,
+  liveParams,
+  onParamChange,
+  onResetParams,
+  className,
+  onClose,
+  activeClipBadge = null,
+  preferManualReadout = false,
+  enableDragToTimeline = false,
+  showCameraSection = false,
+  onToggleBindParam,
+}) => {
+  const [tab, setTab] = useState<InspectorTab>('all');
+  const [sections, setSections] = useState<Record<string, boolean>>(loadSections);
+  const [linkBrows, setLinkBrows] = useState<boolean>(true);
+  const { t } = useI18n();
+
+  const toggleSec = (k: string) => {
+    setSections((prev) => {
+      const next = { ...prev, [k]: !prev[k] };
+      try {
+        localStorage.setItem(ACCORDION_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const isBound = (k: keyof RigParams) => Boolean(activeClipBadge?.boundKeys.has(k));
+  const showBind = Boolean(activeClipBadge && onToggleBindParam);
+  const lv = (k: keyof RigParams) => (preferManualReadout ? undefined : liveParams[k]);
+  const rowExtra = (k: keyof RigParams) => ({
+    paramKey: k,
+    liveValue: lv(k),
+    boundInClip: isBound(k),
+    clipColor: activeClipBadge?.color || '#254EDB',
+    showBindToggle: showBind,
+    draggableToTimeline: enableDragToTimeline,
+    onToggleBind: onToggleBindParam ? () => onToggleBindParam(k) : undefined,
+  });
+
+  const showFace = tab === 'face' || tab === 'all';
+  const showPhysics = tab === 'physics' || tab === 'all';
+
+  return (
+    <aside
+      className={
+        className ||
+        'w-[306px] shrink-0 h-full bg-[#FAF8F4] border-l border-[#E4DFD5] flex flex-col z-20'
+      }
+    >
+      {/* Header */}
+      <div className="px-3.5 py-2.5 border-b border-[#E4DFD5] bg-white/85 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Sliders className="w-3.5 h-3.5 text-[#254EDB] shrink-0" />
+          <span className="text-[12.5px] font-semibold tracking-tight text-[#1A1917] truncate">
+            {t('param.title')}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <Tip text="Đặt lại toàn bộ thanh trượt về mặc định (Double-click từng thanh để reset lẻ)">
+            <button
+              onClick={onResetParams}
+              className="inline-flex items-center gap-1 rounded-md border border-[#DFD9CE] bg-white hover:border-[#254EDB]/50 hover:text-[#254EDB] px-2 py-1 text-[10.5px] font-medium text-[#4C4843] transition cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {t('param.reset')}
+            </button>
+          </Tip>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t('mobile.close')}
+              className="p-1.5 rounded-md border border-[#DFD9CE] bg-white text-[#66615B] hover:text-[#1A1917] transition cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Segmented Tabs + Compact 1-Line Active Clip Pill */}
+      <div className="px-3 py-2 border-b border-[#EAE5DC] bg-[#F5F2EB] shrink-0 space-y-1.5">
+        <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#E9E4DA] p-0.5">
+          {[
+            { id: 'all' as InspectorTab, label: t('param.tabAll') },
+            { id: 'face' as InspectorTab, label: t('param.tabFace') },
+            { id: 'physics' as InspectorTab, label: t('param.tabPhysics') },
+          ].map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setTab(item.id)}
+              className={`rounded-md py-1 text-[10.5px] font-medium transition cursor-pointer ${
+                tab === item.id
+                  ? 'bg-white text-[#1A1917] shadow-xs font-semibold'
+                  : 'text-[#6D675F] hover:text-[#1A1917]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        {activeClipBadge && (
+          <div className="flex items-center justify-between gap-1.5 rounded-md bg-white border border-[#E2DDD3] px-2 py-1 text-[10.5px]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: activeClipBadge.color }}
+              />
+              <span className="font-semibold text-[#1A1917] truncate">{activeClipBadge.label}</span>
+            </div>
+            <span className="font-mono-num text-[9.5px] text-[#7D776E] shrink-0">
+              {activeClipBadge.rangeText}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Scrollable Accordion Parameter Cards */}
+      <div className="flex-1 overflow-y-auto atelier-scroll p-2.5 space-y-2">
+        {showFace && (
+          <>
+            <SectionCard
+              id="head"
+              title={t('param.secHead')}
+              colorClass="text-[#254EDB]"
+              icon={<span className="w-1.5 h-1.5 rounded-full bg-[#254EDB]" />}
+              rightBadge={<span className="font-mono-num text-[9.5px] text-[#9E978D]">±30°</span>}
+              open={sections.head !== false}
+              onToggle={() => toggleSec('head')}
+            >
+              <FaderRow
+                {...rowExtra('angleX')}
+                label={t('param.angleX')}
+                paramCode="AngleX"
+                value={params.angleX}
+                min={-30}
+                max={30}
+                step={0.1}
+                decimals={1}
+                onChange={(v) => onParamChange('angleX', v)}
+              />
+              <FaderRow
+                {...rowExtra('angleY')}
+                label={t('param.angleY')}
+                paramCode="AngleY"
+                value={params.angleY}
+                min={-30}
+                max={30}
+                step={0.1}
+                decimals={1}
+                onChange={(v) => onParamChange('angleY', v)}
+              />
+              <FaderRow
+                {...rowExtra('angleZ')}
+                label={t('param.angleZ')}
+                paramCode="AngleZ"
+                value={params.angleZ}
+                min={-30}
+                max={30}
+                step={0.1}
+                decimals={1}
+                onChange={(v) => onParamChange('angleZ', v)}
+              />
+            </SectionCard>
+
+            <SectionCard
+              id="face"
+              title={t('param.secFace')}
+              colorClass="text-[#0D9488]"
+              icon={<Smile className="w-3 h-3" />}
+              open={sections.face !== false}
+              onToggle={() => toggleSec('face')}
+            >
+              <FaderRow
+                {...rowExtra('eyeLOpen')}
+                label={t('param.eyeLOpen')}
+                paramCode="EyeL"
+                value={params.eyeLOpen}
+                min={0}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('eyeLOpen', v)}
+              />
+              <FaderRow
+                {...rowExtra('eyeROpen')}
+                label={t('param.eyeROpen')}
+                paramCode="EyeR"
+                value={params.eyeROpen}
+                min={0}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('eyeROpen', v)}
+              />
+              <FaderRow
+                {...rowExtra('eyeBallX')}
+                label={t('param.eyeBallX')}
+                paramCode="EyeBallX"
+                value={params.eyeBallX}
+                min={-1}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('eyeBallX', v)}
+              />
+              <FaderRow
+                {...rowExtra('eyeBallY')}
+                label={t('param.eyeBallY')}
+                paramCode="EyeBallY"
+                value={params.eyeBallY}
+                min={-1}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('eyeBallY', v)}
+              />
+              <FaderRow
+                {...rowExtra('browY')}
+                label={t('param.browY')}
+                paramCode="BrowY"
+                value={params.browY}
+                min={-1}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('browY', v)}
+              />
+              <FaderRow
+                {...rowExtra('mouthOpenY')}
+                label={t('param.mouthOpenY')}
+                paramCode="MouthY"
+                value={params.mouthOpenY}
+                min={0}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('mouthOpenY', v)}
+              />
+              <FaderRow
+                {...rowExtra('mouthForm')}
+                label="Mouth Form"
+                paramCode="MouthForm"
+                value={params.mouthForm ?? 0}
+                min={-1}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('mouthForm', v)}
+              />
+              <FaderRow
+                {...rowExtra('eyeSmile')}
+                label="Eye Smile"
+                paramCode="EyeSmile"
+                value={params.eyeSmile ?? 0}
+                min={0}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('eyeSmile', v)}
+              />
+              <FaderRow
+                {...rowExtra('cheekBlush')}
+                label={t('param.cheekBlush')}
+                paramCode="Cheek"
+                value={params.cheekBlush}
+                min={0}
+                max={1}
+                step={0.01}
+                warm
+                onChange={(v) => onParamChange('cheekBlush', v)}
+              />
+            </SectionCard>
+
+            {/* Advanced Facial Features (Ngũ quan nâng cao) */}
+            <SectionCard
+              id="facialExt"
+              title="Ngũ quan nâng cao"
+              colorClass="text-[#7C3AED]"
+              icon={<Sparkles className="w-3 h-3" />}
+              rightBadge={
+                <Tip text={linkBrows ? 'Đang liên kết BrowL & BrowR' : 'Chỉnh tách rời BrowL & BrowR'}>
+                  <button
+                    type="button"
+                    onClick={() => setLinkBrows((v) => !v)}
+                    className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[9.5px] font-medium cursor-pointer ${
+                      linkBrows ? 'bg-[#EEF2FF] text-[#4F46E5]' : 'bg-[#F5F2EB] text-[#7D776E]'
+                    }`}
+                  >
+                    {linkBrows ? <Link2 className="w-2.5 h-2.5" /> : <Unlink2 className="w-2.5 h-2.5" />}
+                    <span>Brow</span>
+                  </button>
+                </Tip>
+              }
+              open={Boolean(sections.facialExt)}
+              onToggle={() => toggleSec('facialExt')}
+            >
+              <FaderRow
+                {...rowExtra('browL')}
+                label="Brow Left"
+                paramCode="BrowL"
+                value={params.browL ?? 0}
+                min={-1}
+                max={1}
+                step={0.01}
+                onChange={(v) => {
+                  onParamChange('browL', v);
+                  if (linkBrows) onParamChange('browR', v);
+                }}
+              />
+              <FaderRow
+                {...rowExtra('browR')}
+                label="Brow Right"
+                paramCode="BrowR"
+                value={params.browR ?? 0}
+                min={-1}
+                max={1}
+                step={0.01}
+                onChange={(v) => {
+                  onParamChange('browR', v);
+                  if (linkBrows) onParamChange('browL', v);
+                }}
+              />
+              <FaderRow
+                {...rowExtra('browAngle')}
+                label="Brow Tilt"
+                paramCode="BrowTilt"
+                value={params.browAngle ?? 0}
+                min={-1}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('browAngle', v)}
+              />
+              <FaderRow
+                {...rowExtra('eyeWide')}
+                label="Eye Wide"
+                paramCode="EyeWide"
+                value={params.eyeWide ?? 0}
+                min={0}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('eyeWide', v)}
+              />
+              <FaderRow
+                {...rowExtra('pupilScale')}
+                label="Pupil Size"
+                paramCode="PupilSize"
+                value={params.pupilScale ?? 0}
+                min={-0.35}
+                max={0.35}
+                step={0.01}
+                onChange={(v) => onParamChange('pupilScale', v)}
+              />
+              <FaderRow
+                {...rowExtra('mouthX')}
+                label="Mouth Shift X"
+                paramCode="MouthX"
+                value={params.mouthX ?? 0}
+                min={-1}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('mouthX', v)}
+              />
+              <FaderRow
+                {...rowExtra('noseY')}
+                label="Nose Lift"
+                paramCode="NoseY"
+                value={params.noseY ?? 0}
+                min={-1}
+                max={1}
+                step={0.01}
+                onChange={(v) => onParamChange('noseY', v)}
+              />
+            </SectionCard>
+          </>
+        )}
+
+        {showPhysics && (
+          <>
+            <SectionCard
+              id="hip"
+              title="Hông & Thân dưới"
+              colorClass="text-[#D97706]"
+              icon={<Activity className="w-3 h-3" />}
+              open={sections.hip !== false}
+              onToggle={() => toggleSec('hip')}
+            >
+              <FaderRow
+                {...rowExtra('hipSwayX')}
+                label="Hip Sway X"
+                paramCode="HipX"
+                value={params.hipSwayX ?? 0}
+                min={-10}
+                max={10}
+                step={0.1}
+                decimals={1}
+                warm
+                onChange={(v) => onParamChange('hipSwayX', v)}
+              />
+              <FaderRow
+                {...rowExtra('hipTiltZ')}
+                label="Hip Tilt Z"
+                paramCode="HipZ"
+                value={params.hipTiltZ ?? 0}
+                min={-15}
+                max={15}
+                step={0.1}
+                decimals={1}
+                warm
+                onChange={(v) => onParamChange('hipTiltZ', v)}
+              />
+            </SectionCard>
+
+            <SectionCard
+              id="physics"
+              title={t('param.secPhysics')}
+              colorClass="text-[#E85D2A]"
+              icon={<Wind className="w-3 h-3" />}
+              open={sections.physics !== false}
+              onToggle={() => toggleSec('physics')}
+            >
+              <FaderRow
+                {...rowExtra('bodyAngleX')}
+                label={t('param.bodyAngleX')}
+                paramCode="BodyX"
+                value={params.bodyAngleX}
+                min={-10}
+                max={10}
+                step={0.1}
+                decimals={1}
+                warm
+                onChange={(v) => onParamChange('bodyAngleX', v)}
+              />
+              <FaderRow
+                {...rowExtra('bodyAngleY')}
+                label="Body Bounce Y"
+                paramCode="BodyY"
+                value={params.bodyAngleY ?? 0}
+                min={-10}
+                max={10}
+                step={0.1}
+                decimals={1}
+                warm
+                onChange={(v) => onParamChange('bodyAngleY', v)}
+              />
+              <FaderRow
+                {...rowExtra('bodyAngleZ')}
+                label={t('param.bodyAngleZ')}
+                paramCode="BodyZ"
+                value={params.bodyAngleZ}
+                min={-10}
+                max={10}
+                step={0.1}
+                decimals={1}
+                warm
+                onChange={(v) => onParamChange('bodyAngleZ', v)}
+              />
+              <FaderRow
+                {...rowExtra('breath')}
+                label={t('param.breath')}
+                paramCode="Breath"
+                value={params.breath}
+                min={0}
+                max={1}
+                step={0.01}
+                warm
+                onChange={(v) => onParamChange('breath', v)}
+              />
+              <FaderRow
+                {...rowExtra('physicsStrength')}
+                label={t('param.physicsStrength')}
+                paramCode="PhysGain"
+                value={params.physicsStrength}
+                min={0}
+                max={2}
+                step={0.05}
+                warm
+                onChange={(v) => onParamChange('physicsStrength', v)}
+              />
+              <FaderRow
+                {...rowExtra('bustPhysics')}
+                label={t('param.bustPhysics')}
+                paramCode="Bust"
+                value={params.bustPhysics}
+                min={0}
+                max={1}
+                step={0.05}
+                warm
+                onChange={(v) => onParamChange('bustPhysics', v)}
+              />
+              <FaderRow
+                {...rowExtra('hairPhysics')}
+                label={t('param.hairPhysics')}
+                paramCode="HairPhys"
+                value={params.hairPhysics}
+                min={0}
+                max={1}
+                step={0.05}
+                warm
+                onChange={(v) => onParamChange('hairPhysics', v)}
+              />
+              <FaderRow
+                {...rowExtra('wind')}
+                label={t('param.wind')}
+                paramCode="Wind"
+                value={params.wind}
+                min={0}
+                max={2}
+                step={0.05}
+                warm
+                onChange={(v) => onParamChange('wind', v)}
+              />
+            </SectionCard>
+          </>
+        )}
+
+        {showCameraSection && (
+          <SectionCard
+            id="camera"
+            title="Camera Track"
+            colorClass="text-[#0284C7]"
+            icon={<Camera className="w-3 h-3" />}
+            open={Boolean(sections.camera)}
+            onToggle={() => toggleSec('camera')}
+          >
+            <FaderRow
+              {...rowExtra('camZoom')}
+              label="Cam Zoom"
+              paramCode="CamZoom"
+              value={params.camZoom ?? 1}
+              min={0.6}
+              max={2.2}
+              step={0.02}
+              onChange={(v) => onParamChange('camZoom', v)}
+            />
+            <FaderRow
+              {...rowExtra('camPanX')}
+              label="Cam Pan X"
+              paramCode="CamPanX"
+              value={params.camPanX ?? 0}
+              min={-0.4}
+              max={0.4}
+              step={0.01}
+              onChange={(v) => onParamChange('camPanX', v)}
+            />
+            <FaderRow
+              {...rowExtra('camPanY')}
+              label="Cam Pan Y"
+              paramCode="CamPanY"
+              value={params.camPanY ?? 0}
+              min={-0.4}
+              max={0.4}
+              step={0.01}
+              onChange={(v) => onParamChange('camPanY', v)}
+            />
+            <FaderRow
+              {...rowExtra('camShake')}
+              label="Cam Shake"
+              paramCode="CamShake"
+              value={params.camShake ?? 0}
+              min={0}
+              max={1}
+              step={0.02}
+              warm
+              onChange={(v) => onParamChange('camShake', v)}
+            />
+          </SectionCard>
+        )}
+      </div>
+    </aside>
+  );
+};

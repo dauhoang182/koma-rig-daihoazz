@@ -1,0 +1,440 @@
+import React, { useState } from 'react';
+import {
+  Sparkles,
+  Eye,
+  Wind,
+  Activity,
+  Grid3X3,
+  RotateCcw,
+  Layers,
+  Clapperboard,
+  Magnet,
+  MousePointer2,
+  MapPin,
+  Plus,
+  Trash2,
+  Bookmark,
+  Zap,
+} from 'lucide-react';
+import type { CustomRigPin, StageBackground, ViewerSettings } from '../types/rig';
+import {
+  type SavedTimelineMacro,
+  type TimelineClip,
+  createBlinkClip,
+  createHappyBounceClip,
+  createHeadSwayClip,
+  createHipSwayClips,
+  createNodClip,
+  createPopClip,
+  createWindGustClip,
+  createWinkClip,
+  createZoomPopClip,
+} from '../engine/timelineEngine';
+import { Tip } from './ui/Tip';
+
+interface TimelineSidebarProps {
+  className?: string;
+  currentTime: number;
+  fps: number;
+  settings: ViewerSettings;
+  snapSec: number;
+  autoCreateClip: boolean;
+  customPins: CustomRigPin[];
+  showRigPins: boolean;
+  placingRigPin: boolean;
+  selectedPinId: string | null;
+  macros: SavedTimelineMacro[];
+  onChangeSnap: (snap: number) => void;
+  onToggleAutoCreateClip: () => void;
+  onToggleSetting: (
+    key:
+      | 'autoIdle'
+      | 'dragFollow'
+      | 'autoBlink'
+      | 'autoBreath'
+      | 'physicsEnabled'
+      | 'showMesh'
+      | 'editLandmarks'
+      | 'ultraMesh'
+  ) => void;
+  onChangeBackground: (bg: StageBackground) => void;
+  onResetCamera: () => void;
+  onInsertPreset: (clips: TimelineClip[], preferredTrackId?: string) => void;
+  onToggleShowRigPins: () => void;
+  onTogglePlacingRigPin: () => void;
+  onSelectRigPin: (id: string | null) => void;
+  onUpdateRigPin: (id: string, patch: Partial<CustomRigPin>) => void;
+  onDeleteRigPin: (id: string) => void;
+  onSaveMacro: () => void;
+  onInsertMacro: (macro: SavedTimelineMacro) => void;
+  onDeleteMacro: (id: string) => void;
+  renderPartsRail: () => React.ReactNode;
+}
+
+const BG_SWATCHES: Array<{ id: StageBackground; label: string; color: string; ring: string }> = [
+  { id: 'paper', label: 'Paper', color: '#F3F0E8', ring: '#CFC8BC' },
+  { id: 'grid', label: 'Grid', color: '#E2DDD2', ring: '#BFB8AA' },
+  { id: 'chroma', label: 'Chroma Green', color: '#00D62B', ring: '#059669' },
+  { id: 'ink', label: 'Ink Dark', color: '#181C26', ring: '#334155' },
+];
+
+export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
+  className,
+  currentTime,
+  fps,
+  settings,
+  snapSec,
+  autoCreateClip,
+  customPins,
+  showRigPins,
+  placingRigPin,
+  selectedPinId,
+  macros,
+  onChangeSnap,
+  onToggleAutoCreateClip,
+  onToggleSetting,
+  onChangeBackground,
+  onResetCamera,
+  onInsertPreset,
+  onToggleShowRigPins,
+  onTogglePlacingRigPin,
+  onSelectRigPin,
+  onUpdateRigPin,
+  onDeleteRigPin,
+  onSaveMacro,
+  onInsertMacro,
+  onDeleteMacro,
+  renderPartsRail,
+}) => {
+  const [leftTab, setLeftTab] = useState<'anim' | 'pins' | 'parts'>('anim');
+  const selectedPin = customPins.find((p) => p.id === selectedPinId) || null;
+
+  return (
+    <aside
+      className={
+        className ||
+        'flex w-[252px] shrink-0 h-full bg-[#FAF8F4] border-r border-[#E4DFD5] flex-col z-20'
+      }
+    >
+      {/* Clean 3-tab Switcher */}
+      <div className="px-2.5 py-2 border-b border-[#E4DFD5] bg-white/85 flex items-center gap-1.5 shrink-0">
+        <div className="flex-1 grid grid-cols-3 gap-0.5 rounded-lg bg-[#EAE5DC] p-0.5">
+          {[
+            { id: 'anim' as const, label: 'Presets', icon: Clapperboard },
+            { id: 'pins' as const, label: 'Pins', icon: MapPin },
+            { id: 'parts' as const, label: 'Parts', icon: Layers },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = leftTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setLeftTab(item.id)}
+                className={`inline-flex items-center justify-center gap-1 rounded-md py-1 text-[10.5px] font-semibold transition cursor-pointer ${
+                  active ? 'bg-white text-[#1A1917] shadow-xs' : 'text-[#6D675F] hover:text-[#1A1917]'
+                }`}
+              >
+                <Icon className="w-3 h-3" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <span className="font-mono-num text-[10px] font-semibold text-[#1F8A5B] shrink-0">{fps}</span>
+      </div>
+
+      {leftTab === 'parts' ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">{renderPartsRail()}</div>
+      ) : leftTab === 'pins' ? (
+        <div className="flex-1 overflow-y-auto atelier-scroll p-2.5 space-y-2.5">
+          <div className="flex items-center gap-1.5">
+            <Tip text="Bấm rồi click lên vị trí muốn rig trên nhân vật">
+              <button
+                type="button"
+                onClick={onTogglePlacingRigPin}
+                className={`flex-1 inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
+                  placingRigPin
+                    ? 'bg-[#E85D2A] text-white'
+                    : 'bg-[#254EDB] hover:bg-[#1D40BC] text-white'
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{placingRigPin ? 'Click lên sân khấu...' : 'Đặt Pin mới'}</span>
+              </button>
+            </Tip>
+            <Tip text="Hiện/ẩn các điểm Rig Pin trên sân khấu">
+              <button
+                type="button"
+                onClick={onToggleShowRigPins}
+                className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                  showRigPins
+                    ? 'border-[#254EDB]/40 bg-[#EEF2FD] text-[#254EDB]'
+                    : 'border-[#DFD9CE] bg-white text-[#6D675F]'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+              </button>
+            </Tip>
+          </div>
+
+          {customPins.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#D8D2C6] p-3 text-center text-[11px] text-[#8C867C]">
+              Chưa có Rig Pin nào
+            </div>
+          ) : (
+            <div className="space-y-1">
+              {customPins.map((pin) => {
+                const active = pin.id === selectedPinId;
+                return (
+                  <div
+                    key={pin.id}
+                    onClick={() => onSelectRigPin(pin.id)}
+                    className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-1 text-[11px] cursor-pointer ${
+                      active
+                        ? 'border-[#254EDB] bg-[#EEF2FD] text-[#1E3A8A] font-semibold'
+                        : 'border-[#E5E0D6] bg-white text-[#2A2825] hover:border-[#254EDB]/40'
+                    }`}
+                  >
+                    <span className="truncate">{pin.name}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Tip text="Đặt lại biến dạng Pin về 0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateRigPin(pin.id, { dx: 0, dy: 0, rotDeg: 0 });
+                          }}
+                          className="p-0.5 text-[#7D776E] hover:text-[#254EDB] cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      </Tip>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteRigPin(pin.id);
+                        }}
+                        className="p-0.5 text-[#94A3B8] hover:text-[#DC2626] cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {selectedPin && (
+            <div className="rounded-xl border border-[#E5E0D6] bg-white p-2.5 space-y-2 text-[11px]">
+              <input
+                type="text"
+                value={selectedPin.name}
+                onChange={(e) => onUpdateRigPin(selectedPin.id, { name: e.target.value })}
+                className="w-full rounded border border-[#DFD9CE] px-2 py-1 text-[11px] font-semibold focus:outline-none focus:border-[#254EDB]"
+              />
+              {[
+                { label: 'Radius', key: 'radius' as const, min: 0.04, max: 0.35, step: 0.01, val: selectedPin.radius },
+                { label: 'Offset X', key: 'dx' as const, min: -0.15, max: 0.15, step: 0.005, val: selectedPin.dx },
+                { label: 'Offset Y', key: 'dy' as const, min: -0.15, max: 0.15, step: 0.005, val: selectedPin.dy },
+                { label: 'Rotate°', key: 'rotDeg' as const, min: -45, max: 45, step: 1, val: selectedPin.rotDeg },
+              ].map((s) => (
+                <div key={s.key}>
+                  <div className="flex justify-between text-[10px] text-[#5C5750] mb-0.5">
+                    <span>{s.label}</span>
+                    <span className="font-mono-num">{s.val.toFixed(s.key === 'rotDeg' ? 0 : 3)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={s.min}
+                    max={s.max}
+                    step={s.step}
+                    value={s.val}
+                    onChange={(e) => onUpdateRigPin(selectedPin.id, { [s.key]: parseFloat(e.target.value) })}
+                    className="atelier-slider"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto atelier-scroll p-2.5 space-y-2.5">
+          {/* 1-line Compact Motion Presets (descriptions live in hover tooltips!) */}
+          <section className="rounded-xl border border-[#E5E0D6] bg-white p-2.5">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#254EDB] flex items-center gap-1">
+                <Sparkles className="w-3 h-3" />
+                Clips
+              </h3>
+              <span className="font-mono-num text-[9.5px] text-[#9E978D]">@{currentTime.toFixed(2)}s</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {[
+                { label: 'Pop!', tip: 'Miệng bật O + nhún nhẹ + má hồng', cls: 'border-[#E85D2A]/35 bg-[#FFF5F0] text-[#C84314]', fn: () => onInsertPreset([createPopClip(currentTime)], 'track_mouth') },
+                { label: 'Pop ×2', tip: '2 nhịp Pop liên tiếp', cls: 'border-[#E85D2A]/30 bg-[#FFF8F5] text-[#C84314]', fn: () => onInsertPreset([createPopClip(currentTime), createPopClip(currentTime + 0.48)], 'track_mouth') },
+                { label: 'Hip Sway', tip: 'Lắc hông trái → phải (chân ghim đất)', cls: 'border-[#D97706]/35 bg-[#FFFBEB] text-[#B45309]', fn: () => onInsertPreset(createHipSwayClips(currentTime), 'track_body') },
+                { label: 'Zoom Pop', tip: 'Zoom cận + rung nhẹ + bật Pop', cls: 'border-[#0284C7]/35 bg-[#F0F9FF] text-[#0369A1]', fn: () => onInsertPreset([createZoomPopClip(currentTime)], 'track_mouth') },
+                { label: 'Blink', tip: 'Chớp 2 mắt nhanh', cls: 'border-[#0D9488]/30 bg-[#F0FDFA] text-[#0F766E]', fn: () => onInsertPreset([createBlinkClip(currentTime)], 'track_eyes') },
+                { label: 'Wink L', tip: 'Nháy mắt trái + cười', cls: 'border-[#0891B2]/30 bg-[#ECFEFF] text-[#0E7490]', fn: () => onInsertPreset([createWinkClip(currentTime)], 'track_eyes') },
+                { label: 'Head Sway', tip: 'Nghiêng đầu + thân mượt', cls: 'border-[#4F46E5]/30 bg-[#EEF2FF] text-[#3730A3]', fn: () => onInsertPreset([createHeadSwayClip(currentTime)], 'track_body') },
+                { label: 'Nod', tip: 'Gật đầu bật nảy', cls: 'border-[#7C3AED]/30 bg-[#F5F3FF] text-[#5B21B6]', fn: () => onInsertPreset([createNodClip(currentTime)], 'track_body') },
+                { label: 'Happy', tip: 'Nhún vui + mắt cười', cls: 'border-[#DB2777]/30 bg-[#FDF2F8] text-[#9D174D]', fn: () => onInsertPreset([createHappyBounceClip(currentTime)], 'track_body') },
+                { label: 'Wind', tip: 'Gió thổi tóc & váy', cls: 'border-[#059669]/30 bg-[#ECFDF5] text-[#065F46]', fn: () => onInsertPreset([createWindGustClip(currentTime)], 'track_body') },
+              ].map((p) => (
+                <Tip key={p.label} text={p.tip}>
+                  <button
+                    type="button"
+                    onClick={p.fn}
+                    className={`w-full rounded-md border px-2 py-1 text-[11px] font-semibold text-left hover:brightness-95 transition cursor-pointer truncate ${p.cls}`}
+                  >
+                    {p.label}
+                  </button>
+                </Tip>
+              ))}
+            </div>
+
+            {/* User Saved Macros */}
+            <div className="mt-2 pt-2 border-t border-[#F1EDE5] space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[9.5px] font-semibold uppercase tracking-wider text-[#8C867C] flex items-center gap-1">
+                  <Bookmark className="w-2.5 h-2.5" />
+                  Macros
+                </span>
+                <Tip text="Lưu toàn bộ clip hiện tại thành Macro dùng lại">
+                  <button
+                    type="button"
+                    onClick={onSaveMacro}
+                    className="text-[10px] font-semibold text-[#254EDB] hover:underline cursor-pointer"
+                  >
+                    + Lưu
+                  </button>
+                </Tip>
+              </div>
+              {macros.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {macros.map((m) => (
+                    <span
+                      key={m.id}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#E2DDD3] bg-[#FAF8F4] px-1.5 py-0.5 text-[10px] font-medium text-[#2A2825]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onInsertMacro(m)}
+                        className="hover:text-[#254EDB] cursor-pointer"
+                      >
+                        {m.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteMacro(m.id)}
+                        className="text-[#9E978D] hover:text-[#DC2626] cursor-pointer"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Compact Stage, Physics & Hardware Controls */}
+          <section className="rounded-xl border border-[#E5E0D6] bg-white p-2.5 space-y-2">
+            <div className="grid grid-cols-2 gap-1">
+              {[
+                { key: 'physicsEnabled' as const, label: 'Physics', tip: 'Vật lý tóc & váy', icon: Wind, active: settings.physicsEnabled },
+                { key: 'ultraMesh' as const, label: 'Ultra 2×', tip: 'Nhân đôi mật độ lưới GPU (28×32) siêu mịn', icon: Zap, active: Boolean(settings.ultraMesh) },
+                { key: 'autoBlink' as const, label: 'Auto Blink', tip: 'Chớp mắt tự động', icon: Eye, active: settings.autoBlink },
+                { key: 'autoBreath' as const, label: 'Breath', tip: 'Hơi thở tự nhiên', icon: Activity, active: settings.autoBreath },
+                { key: 'dragFollow' as const, label: 'Mouse Gaze', tip: 'Mắt liếc theo chuột', icon: MousePointer2, active: settings.dragFollow },
+                { key: 'showMesh' as const, label: 'Mesh', tip: 'Hiện lưới tam giác WebGL', icon: Grid3X3, active: settings.showMesh },
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Tip key={item.key} text={item.tip}>
+                    <button
+                      type="button"
+                      onClick={() => onToggleSetting(item.key)}
+                      className={`w-full inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition cursor-pointer ${
+                        item.active
+                          ? 'border-[#254EDB]/35 bg-[#EEF2FD] text-[#254EDB]'
+                          : 'border-[#E5E0D6] bg-[#FAF8F4] text-[#66615B] hover:text-[#1A1917]'
+                      }`}
+                    >
+                      <Icon className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  </Tip>
+                );
+              })}
+            </div>
+
+            {/* Snap + Auto-Clip + Background + Reset Cam */}
+            <div className="flex items-center justify-between pt-1 border-t border-[#F1EDE5]">
+              <Tip text="Tự tạo clip mới khi kéo thanh trượt nếu chưa chọn clip">
+                <label className="inline-flex items-center gap-1.5 text-[10.5px] font-medium text-[#2A2825] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoCreateClip}
+                    onChange={onToggleAutoCreateClip}
+                    className="accent-[#254EDB] cursor-pointer"
+                  />
+                  <span>Auto-Clip</span>
+                </label>
+              </Tip>
+              <div className="inline-flex items-center gap-0.5 rounded border border-[#E2DDD3] bg-[#F5F2EB] p-0.5">
+                <Magnet className="w-2.5 h-2.5 text-[#8C867C] mx-0.5" />
+                {[
+                  { v: 0, l: 'Off' },
+                  { v: 0.05, l: '.05' },
+                  { v: 0.1, l: '.1' },
+                ].map((opt) => (
+                  <button
+                    key={opt.l}
+                    type="button"
+                    onClick={() => onChangeSnap(opt.v)}
+                    className={`px-1 py-0.5 rounded text-[9.5px] font-mono-num cursor-pointer ${
+                      snapSec === opt.v ? 'bg-white text-[#254EDB] font-semibold shadow-xs' : 'text-[#6D675F]'
+                    }`}
+                  >
+                    {opt.l}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-1 border-t border-[#F1EDE5]">
+              <div className="flex items-center gap-1.5">
+                {BG_SWATCHES.map((sw) => (
+                  <Tip key={sw.id} text={sw.label}>
+                    <button
+                      type="button"
+                      onClick={() => onChangeBackground(sw.id)}
+                      className={`w-4 h-4 rounded-full transition cursor-pointer ${
+                        settings.background === sw.id ? 'ring-2 ring-offset-1 ring-[#254EDB] scale-110' : ''
+                      }`}
+                      style={{ backgroundColor: sw.color, border: `1px solid ${sw.ring}` }}
+                    />
+                  </Tip>
+                ))}
+              </div>
+              <Tip text="Đặt lại góc nhìn Camera">
+                <button
+                  type="button"
+                  onClick={onResetCamera}
+                  className="inline-flex items-center gap-1 rounded border border-[#E5E0D6] bg-[#FAF8F4] hover:bg-[#EFECE4] px-2 py-0.5 text-[10px] font-medium text-[#4C4843] cursor-pointer"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  <span>Cam</span>
+                </button>
+              </Tip>
+            </div>
+          </section>
+        </div>
+      )}
+    </aside>
+  );
+};

@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Production build & Wrangler cache
+dist/
+.wrangler/
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+*.swo
