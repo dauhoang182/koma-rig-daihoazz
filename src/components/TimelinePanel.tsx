@@ -2034,7 +2034,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     top: exportPos.top,
                     transform: exportPos.openBelow ? 'none' : 'translateY(-100%)',
                   }}
-                  className="fixed w-60 rounded-lg border border-[#DFD9CE] bg-white p-1.5 shadow-2xl z-[9990] text-[11px]"
+                  className="fixed w-60 max-h-[78vh] overflow-y-auto atelier-scroll rounded-lg border border-[#DFD9CE] bg-white p-1.5 shadow-2xl z-[9990] text-[11px]"
                 >
                   <div className="px-1.5 pb-1.5 mb-1 border-b border-[#EAE5DC]">
                     <div className="text-[10px] font-medium text-[#7A746B] mb-1">Khung hình xuất</div>
@@ -2264,7 +2264,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     top: morePos.top,
                     transform: morePos.openBelow ? 'none' : 'translateY(-100%)',
                   }}
-                  className="fixed w-60 rounded-lg border border-[#DFD9CE] bg-white p-1.5 shadow-2xl z-[9990] text-[11px]"
+                  className="fixed w-60 max-h-[78vh] overflow-y-auto atelier-scroll rounded-lg border border-[#DFD9CE] bg-white p-1.5 shadow-2xl z-[9990] text-[11px]"
                 >
                   {/* Zoom Presets */}
                   <div className="px-1.5 pb-1.5 mb-1 border-b border-[#EAE5DC]">

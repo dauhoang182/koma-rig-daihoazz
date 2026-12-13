@@ -404,6 +404,13 @@ export default function App() {
   const bakedPhysicsRef = useRef<BakedPhysicsTrack | null>(null);
   const [isPhysicsBaked, setIsPhysicsBaked] = useState(false);
   const [videoToRigProgress, setVideoToRigProgress] = useState<string | null>(null);
+
+  // Invalidate baked physics cache and stale lint report whenever active model switches
+  useEffect(() => {
+    bakedPhysicsRef.current = null;
+    setIsPhysicsBaked(false);
+    setLintReport(null);
+  }, [model.id]);
   const timelinePinsRef = useRef<CustomRigPin[] | undefined>(undefined);
   const timelinePinsPoolRef = useRef<CustomRigPin[]>([]);
   const loadedAudioFileRef = useRef<File | null>(null);
