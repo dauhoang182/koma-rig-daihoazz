@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Play,
   Pause,
@@ -190,6 +191,62 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const [zoomLevel, setZoomLevel] = useState<1 | 2 | 4>(1);
   const [helpOpen, setHelpOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportPos, setExportPos] = useState<{ left: number; top: number; openBelow: boolean } | null>(null);
+  const [helpPos, setHelpPos] = useState<{ left: number; top: number; openBelow: boolean } | null>(null);
+  const exportBtnRef = useRef<HTMLDivElement>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+  const helpBtnRef = useRef<HTMLButtonElement>(null);
+  const helpMenuRef = useRef<HTMLDivElement>(null);
+
+  const computePopoverPos = useCallback((el: HTMLElement | null, width: number, estHeight: number) => {
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    const openBelow = rect.top < estHeight + 16;
+    const top = openBelow ? rect.bottom + 6 : rect.top - 6;
+    return { left, top, openBelow };
+  }, []);
+
+  useEffect(() => {
+    if (!exportMenuOpen && !helpOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        exportMenuOpen &&
+        target &&
+        !exportBtnRef.current?.contains(target) &&
+        !exportMenuRef.current?.contains(target)
+      ) {
+        setExportMenuOpen(false);
+      }
+      if (
+        helpOpen &&
+        target &&
+        !helpBtnRef.current?.contains(target) &&
+        !helpMenuRef.current?.contains(target)
+      ) {
+        setHelpOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExportMenuOpen(false);
+        setHelpOpen(false);
+      }
+    };
+    const onResize = () => {
+      setExportMenuOpen(false);
+      setHelpOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [exportMenuOpen, helpOpen]);
 
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -879,7 +936,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           </Tip>
 
           {/* Export / Record Split Button */}
-          <div className="relative">
+          <div ref={exportBtnRef} className="relative">
             <div className="inline-flex rounded-md overflow-hidden border border-[#DC2626]/35">
               <Tip text="Quay Timeline 60fps kèm âm thanh">
                 <button
@@ -901,100 +958,115 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               </Tip>
               <button
                 type="button"
-                onClick={() => setExportMenuOpen((v) => !v)}
+                onClick={() => {
+                  setHelpOpen(false);
+                  setExportMenuOpen((v) => {
+                    const next = !v;
+                    if (next) setExportPos(computePopoverPos(exportBtnRef.current, 240, 220));
+                    return next;
+                  });
+                }}
                 className="px-1 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] border-l border-[#DC2626]/20 cursor-pointer"
               >
                 <ChevronDown className="w-3 h-3" />
               </button>
             </div>
 
-            {exportMenuOpen && (
-              <div
-                onMouseLeave={() => setExportMenuOpen(false)}
-                className="absolute right-0 bottom-full mb-1 w-60 rounded-lg border border-[#DFD9CE] bg-white p-1.5 shadow-xl z-50 text-[11px]"
-              >
-                <div className="px-1.5 pb-1.5 mb-1 border-b border-[#EAE5DC]">
-                  <div className="text-[10px] font-medium text-[#7A746B] mb-1">Khung hình xuất</div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(
-                      [
-                        { id: 'tight', label: 'Cắt gọn', title: 'Cắt sát nhân vật ở frame đầu' },
-                        { id: 'full-stage', label: 'Full Stage', title: 'Giữ nguyên toàn bộ khung hình (tránh cắt mép khi zoom/pan)' },
-                        { id: 'timeline-union', label: 'Gộp TL', title: 'Quét cả timeline để cắt gọn đúng vùng di chuyển' },
-                      ] as Array<{ id: RecordingFramingMode; label: string; title: string }>
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        title={opt.title}
-                        onClick={() => onChangeExportFraming(opt.id)}
-                        className={`px-1.5 py-1 rounded text-[10px] font-medium cursor-pointer transition-colors ${
-                          exportFraming === opt.id
-                            ? 'bg-[#254EDB] text-white'
-                            : 'bg-[#F5F2EB] text-[#4C4843] hover:bg-[#EAE5DC]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+            {exportMenuOpen &&
+              exportPos &&
+              createPortal(
+                <div
+                  ref={exportMenuRef}
+                  style={{
+                    left: exportPos.left,
+                    top: exportPos.top,
+                    transform: exportPos.openBelow ? 'none' : 'translateY(-100%)',
+                  }}
+                  className="fixed w-60 rounded-lg border border-[#DFD9CE] bg-white p-1.5 shadow-2xl z-[9990] text-[11px]"
+                >
+                  <div className="px-1.5 pb-1.5 mb-1 border-b border-[#EAE5DC]">
+                    <div className="text-[10px] font-medium text-[#7A746B] mb-1">Khung hình xuất</div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'tight', label: 'Cắt gọn', title: 'Cắt sát nhân vật ở frame đầu' },
+                          { id: 'full-stage', label: 'Full Stage', title: 'Giữ nguyên toàn bộ khung hình (tránh cắt mép khi zoom/pan)' },
+                          { id: 'timeline-union', label: 'Gộp TL', title: 'Quét cả timeline để cắt gọn đúng vùng di chuyển' },
+                        ] as Array<{ id: RecordingFramingMode; label: string; title: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          title={opt.title}
+                          onClick={() => onChangeExportFraming(opt.id)}
+                          className={`px-1.5 py-1 rounded text-[10px] font-medium cursor-pointer transition-colors ${
+                            exportFraming === opt.id
+                              ? 'bg-[#254EDB] text-white'
+                              : 'bg-[#F5F2EB] text-[#4C4843] hover:bg-[#EAE5DC]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    onRecordTimeline('video');
-                  }}
-                  className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center gap-2 text-[#1A1917] cursor-pointer"
-                >
-                  <Circle className="w-3 h-3 text-[#DC2626] fill-current" />
-                  <span>Video 60fps (MP4/WebM)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    onRecordTimeline('alpha');
-                  }}
-                  className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center gap-2 text-[#1A1917] cursor-pointer"
-                >
-                  <Sparkles className="w-3 h-3 text-[#254EDB]" />
-                  <span>WebM Alpha (Trong suốt)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    onRecordTimeline('png-folder');
-                  }}
-                  className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center justify-between gap-2 text-[#1A1917] cursor-pointer"
-                  title={
-                    supportsDirectoryExport()
-                      ? 'Ghi thẳng từng ảnh PNG ra thư mục (tiết kiệm RAM cho clip dài)'
-                      : 'Trình duyệt không hỗ trợ ghi thư mục, sẽ tự động tải ZIP'
-                  }
-                >
-                  <span className="flex items-center gap-2">
-                    <Folder className="w-3 h-3 text-[#059669]" />
-                    <span>PNG Sequence Thư mục</span>
-                  </span>
-                  <span className="text-[9px] text-[#7A746B]">
-                    {supportsDirectoryExport() ? 'Ít RAM' : 'ZIP'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    onRecordTimeline('png-seq');
-                  }}
-                  className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center gap-2 text-[#1A1917] cursor-pointer"
-                >
-                  <FileArchive className="w-3 h-3 text-[#0D9488]" />
-                  <span>PNG Sequence ZIP (AE)</span>
-                </button>
-              </div>
-            )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      onRecordTimeline('video');
+                    }}
+                    className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center gap-2 text-[#1A1917] cursor-pointer"
+                  >
+                    <Circle className="w-3 h-3 text-[#DC2626] fill-current" />
+                    <span>Video 60fps (MP4/WebM)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      onRecordTimeline('alpha');
+                    }}
+                    className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center gap-2 text-[#1A1917] cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3 text-[#254EDB]" />
+                    <span>WebM Alpha (Trong suốt)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      onRecordTimeline('png-folder');
+                    }}
+                    className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center justify-between gap-2 text-[#1A1917] cursor-pointer"
+                    title={
+                      supportsDirectoryExport()
+                        ? 'Ghi thẳng từng ảnh PNG ra thư mục (tiết kiệm RAM cho clip dài)'
+                        : 'Trình duyệt không hỗ trợ ghi thư mục, sẽ tự động tải ZIP'
+                    }
+                  >
+                    <span className="flex items-center gap-2">
+                      <Folder className="w-3 h-3 text-[#059669]" />
+                      <span>PNG Sequence Thư mục</span>
+                    </span>
+                    <span className="text-[9px] text-[#7A746B]">
+                      {supportsDirectoryExport() ? 'Ít RAM' : 'ZIP'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      onRecordTimeline('png-seq');
+                    }}
+                    className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center gap-2 text-[#1A1917] cursor-pointer"
+                  >
+                    <FileArchive className="w-3 h-3 text-[#0D9488]" />
+                    <span>PNG Sequence ZIP (AE)</span>
+                  </button>
+                </div>,
+                document.body
+              )}
           </div>
 
           <Tip text="Lưu JSON">
@@ -1041,27 +1113,43 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           <div className="relative">
             <Tip text="Phím tắt Timeline">
               <button
+                ref={helpBtnRef}
                 type="button"
-                onClick={() => setHelpOpen((v) => !v)}
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  setHelpOpen((v) => {
+                    const next = !v;
+                    if (next) setHelpPos(computePopoverPos(helpBtnRef.current, 224, 185));
+                    return next;
+                  });
+                }}
                 className="p-1.5 rounded-md border border-[#DFD9CE] bg-white text-[#6D675F] hover:text-[#254EDB] cursor-pointer"
               >
                 <HelpCircle className="w-3 h-3" />
               </button>
             </Tip>
-            {helpOpen && (
-              <div
-                onMouseLeave={() => setHelpOpen(false)}
-                className="absolute right-0 bottom-full mb-1 w-56 rounded-lg border border-[#DFD9CE] bg-[#1A1917] p-2.5 text-[10.5px] text-[#FAF8F4] shadow-xl z-50 space-y-1 font-mono-num"
-              >
-                <div className="font-sans font-semibold text-white pb-1 border-b border-white/10">Phím tắt</div>
-                <div className="flex justify-between"><span>Space</span><span className="text-white/70">Play / Pause</span></div>
-                <div className="flex justify-between"><span>← / →</span><span className="text-white/70">±0.05s (Shift ±0.25s)</span></div>
-                <div className="flex justify-between"><span>0 / Home</span><span className="text-white/70">Về 0.00s</span></div>
-                <div className="flex justify-between"><span>Ctrl+Z / Y</span><span className="text-white/70">Undo / Redo</span></div>
-                <div className="flex justify-between"><span>Ctrl+D / Del</span><span className="text-white/70">Nhân bản / Xóa</span></div>
-                <div className="flex justify-between"><span>Shift + Kéo</span><span className="text-white/70">Kéo thanh mịn</span></div>
-              </div>
-            )}
+            {helpOpen &&
+              helpPos &&
+              createPortal(
+                <div
+                  ref={helpMenuRef}
+                  style={{
+                    left: helpPos.left,
+                    top: helpPos.top,
+                    transform: helpPos.openBelow ? 'none' : 'translateY(-100%)',
+                  }}
+                  className="fixed w-56 rounded-lg border border-[#DFD9CE] bg-[#1A1917] p-2.5 text-[10.5px] text-[#FAF8F4] shadow-2xl z-[9990] space-y-1 font-mono-num"
+                >
+                  <div className="font-sans font-semibold text-white pb-1 border-b border-white/10">Phím tắt</div>
+                  <div className="flex justify-between"><span>Space</span><span className="text-white/70">Play / Pause</span></div>
+                  <div className="flex justify-between"><span>← / →</span><span className="text-white/70">±0.05s (Shift ±0.25s)</span></div>
+                  <div className="flex justify-between"><span>0 / Home</span><span className="text-white/70">Về 0.00s</span></div>
+                  <div className="flex justify-between"><span>Ctrl+Z / Y</span><span className="text-white/70">Undo / Redo</span></div>
+                  <div className="flex justify-between"><span>Ctrl+D / Del</span><span className="text-white/70">Nhân bản / Xóa</span></div>
+                  <div className="flex justify-between"><span>Shift + Kéo</span><span className="text-white/70">Kéo thanh mịn</span></div>
+                </div>,
+                document.body
+              )}
           </div>
         </div>
       </div>

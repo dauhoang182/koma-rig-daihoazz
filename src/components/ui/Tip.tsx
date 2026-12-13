@@ -34,7 +34,7 @@ export const Tip: React.FC<TipProps> = ({ text, delayMs = 600, children }) => {
       const rect = anchorRef.current?.getBoundingClientRect();
       if (!rect) return;
       const below = rect.top < 48;
-      const x = Math.max(12, Math.min(window.innerWidth - 12, rect.left + rect.width * 0.5));
+      const x = Math.max(124, Math.min(window.innerWidth - 124, rect.left + rect.width * 0.5));
       const y = below ? rect.bottom + 6 : rect.top - 6;
       setPos({ x, y, below });
     }, delayMs);
