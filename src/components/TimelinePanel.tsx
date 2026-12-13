@@ -28,8 +28,13 @@ import {
   PanelLeft,
   Columns3,
   ChevronDown,
+  ChevronUp,
   FileArchive,
   Folder,
+  Scissors,
+  Flag,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import type { RigParams } from '../types/rig';
 import {
@@ -39,10 +44,12 @@ import {
 import {
   type ClipCurve,
   type TimelineClip,
+  type TimelineMarker,
   type TimelineProject,
   PARAM_META,
   createEmptyClip,
   createPopClip,
+  splitClipAtTime,
   uid,
 } from '../engine/timelineEngine';
 import type { LoadedAudioTrack } from '../engine/audioTimeline';
@@ -70,6 +77,7 @@ interface TimelinePanelProps {
   playheadBarRef: React.RefObject<HTMLDivElement | null>;
   timecodeTextRef?: React.RefObject<HTMLSpanElement | null>;
   timelineScrollRef?: React.RefObject<HTMLDivElement | null>;
+  timelineTimeRef?: React.RefObject<number>;
   onChangeProject: (
     updater: (prev: TimelineProject) => TimelineProject,
     opts?: { recordHistory?: boolean }
@@ -199,6 +207,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   playheadBarRef,
   timecodeTextRef,
   timelineScrollRef,
+  timelineTimeRef,
   onChangeProject,
   onPushUndoSnapshot,
   onSeek,
@@ -224,8 +233,28 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   );
   const [snapGuideSec, setSnapGuideSec] = useState<number | null>(null);
   const [dropHoverTarget, setDropHoverTarget] = useState<string | null>(null);
-  const [zoomLevel, setZoomLevel] = useState<1 | 2 | 4>(1);
+  const [zoomLevel, setZoomLevel] = useState<number>(1);
+  const zoomLevelRef = useRef<number>(1);
+  zoomLevelRef.current = zoomLevel;
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>(() => (selectedClipId ? [selectedClipId] : []));
+  const selectedClipIdsRef = useRef<string[]>(selectedClipIds);
+  selectedClipIdsRef.current = selectedClipIds;
+  const [marqueeRect, setMarqueeRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const marqueeDraggedRef = useRef<boolean>(false);
+  const clipboardRef = useRef<Array<{ trackId: string; clip: TimelineClip; offsetSec: number }>>([]);
   const [helpOpen, setHelpOpen] = useState(false);
+
+  useEffect(() => {
+    if (!selectedClipId) {
+      setSelectedClipIds((prev) => (prev.length > 0 ? [] : prev));
+    } else {
+      setSelectedClipIds((prev) => (prev.includes(selectedClipId) ? prev : [selectedClipId]));
+    }
+  }, [selectedClipId]);
+
+  const getLiveTime = useCallback(() => {
+    return timelineTimeRef ? timelineTimeRef.current : currentTimeRef.current;
+  }, [timelineTimeRef]);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportPos, setExportPos] = useState<{ left: number; top: number; openBelow: boolean } | null>(null);
   const [helpPos, setHelpPos] = useState<{ left: number; top: number; openBelow: boolean } | null>(null);
@@ -301,22 +330,48 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   }
 
   const magneticSnap = useCallback(
-    (rawSec: number, excludeClipId?: string): { snapped: number; guide: number | null } => {
-      const threshold = Math.max(0.03, (projectRef.current.durationSec / zoomLevel) * 0.014);
+    (rawSec: number, excludeIds?: Set<string> | string): { snapped: number; guide: number | null } => {
+      const threshold = Math.max(0.03, (projectRef.current.durationSec / zoomLevelRef.current) * 0.014);
       let best = rawSec;
       let bestDist = threshold;
       let guide: number | null = null;
+      const isExcluded = (id: string) =>
+        typeof excludeIds === 'string' ? id === excludeIds : excludeIds ? excludeIds.has(id) : false;
 
-      const dPlay = Math.abs(rawSec - currentTimeRef.current);
+      const liveT = getLiveTime();
+      const dPlay = Math.abs(rawSec - liveT);
       if (dPlay < bestDist) {
         bestDist = dPlay;
-        best = currentTimeRef.current;
-        guide = currentTimeRef.current;
+        best = liveT;
+        guide = liveT;
+      }
+
+      if (projectRef.current.markers) {
+        for (const mk of projectRef.current.markers) {
+          const dM = Math.abs(rawSec - mk.timeSec);
+          if (dM < bestDist) {
+            bestDist = dM;
+            best = mk.timeSec;
+            guide = mk.timeSec;
+          }
+        }
+      }
+
+      const wa = projectRef.current.workArea;
+      if (wa?.enabled) {
+        for (const edge of [wa.startSec, wa.endSec]) {
+          const dW = Math.abs(rawSec - edge);
+          if (dW < bestDist) {
+            bestDist = dW;
+            best = edge;
+            guide = edge;
+          }
+        }
       }
 
       for (const tr of projectRef.current.tracks) {
         for (const c of tr.clips) {
-          if (c.id === excludeClipId) continue;
+          if (isExcluded(c.id)) continue;
           const dS = Math.abs(rawSec - c.startSec);
           if (dS < bestDist) {
             bestDist = dS;
@@ -340,18 +395,21 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       }
       return { snapped: Number(rawSec.toFixed(2)), guide: null };
     },
-    [snapSec, zoomLevel]
+    [getLiveTime, snapSec]
   );
 
   const dragRef = useRef<{
-    mode: DragMode;
+    mode: DragMode | 'marquee';
     trackId?: string;
     clipId?: string;
     originX: number;
+    originY?: number;
     origStart: number;
     origEnd: number;
     rectLeft: number;
+    rectTop?: number;
     rectWidth: number;
+    batchOrig?: Array<{ id: string; origStart: number; origEnd: number }>;
   } | null>(null);
 
   const pxToSec = useCallback(
@@ -379,9 +437,91 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         return;
       }
 
+      if (d.mode === 'marquee' && lanesContainerRef.current) {
+        const lanesRect = lanesContainerRef.current.getBoundingClientRect();
+        const x1 = Math.min(d.originX, e.clientX) - lanesRect.left;
+        const x2 = Math.max(d.originX, e.clientX) - lanesRect.left;
+        const y1 = Math.min(d.originY ?? e.clientY, e.clientY) - lanesRect.top;
+        const y2 = Math.max(d.originY ?? e.clientY, e.clientY) - lanesRect.top;
+        if (x2 - x1 > 4 || y2 - y1 > 4) {
+          marqueeDraggedRef.current = true;
+        }
+        setMarqueeRect({
+          left: Math.max(0, x1),
+          top: Math.max(0, y1),
+          width: Math.max(2, x2 - x1),
+          height: Math.max(2, y2 - y1),
+        });
+        const proj = projectRef.current;
+        const t1 = (Math.max(0, x1) / Math.max(1, lanesRect.width)) * proj.durationSec;
+        const t2 = (Math.min(lanesRect.width, x2) / Math.max(1, lanesRect.width)) * proj.durationSec;
+        const rowH = 38;
+        const r1 = Math.max(0, Math.floor(y1 / rowH));
+        const r2 = Math.min(proj.tracks.length - 1, Math.floor(y2 / rowH));
+        const hitIds: string[] = [];
+        for (let ri = r1; ri <= r2; ri++) {
+          const tr = proj.tracks[ri];
+          if (!tr || tr.locked) continue;
+          for (const c of tr.clips) {
+            if (c.endSec >= t1 && c.startSec <= t2) {
+              hitIds.push(c.id);
+            }
+          }
+        }
+        setSelectedClipIds(hitIds);
+        onSelectClip(hitIds[0] ?? null);
+        return;
+      }
+
       const proj = projectRef.current;
       const deltaSec = ((e.clientX - d.originX) / Math.max(1, d.rectWidth)) * proj.durationSec;
       const minLen = 0.08;
+
+      // Batch move for multi-selected clips
+      if (d.mode === 'move' && d.batchOrig && d.batchOrig.length > 1) {
+        const batchSet = new Set(d.batchOrig.map((b) => b.id));
+        const minOrigStart = Math.min(...d.batchOrig.map((b) => b.origStart));
+        const maxOrigEnd = Math.max(...d.batchOrig.map((b) => b.origEnd));
+        let clampedDelta = Math.max(-minOrigStart, Math.min(proj.durationSec - maxOrigEnd, deltaSec));
+        const primaryRawStart = d.origStart + clampedDelta;
+        const snapS = magneticSnap(primaryRawStart, batchSet);
+        let nextGuide: number | null = null;
+        if (snapS.guide !== null) {
+          clampedDelta = Math.max(
+            -minOrigStart,
+            Math.min(proj.durationSec - maxOrigEnd, snapS.snapped - d.origStart)
+          );
+          nextGuide = snapS.guide;
+        } else if (snapSec > 0) {
+          clampedDelta = Math.max(
+            -minOrigStart,
+            Math.min(proj.durationSec - maxOrigEnd, Math.round(clampedDelta / snapSec) * snapSec)
+          );
+        }
+        const origMap = new Map(d.batchOrig.map((b) => [b.id, b]));
+        onChangeProject(
+          (prev) => ({
+            ...prev,
+            tracks: prev.tracks.map((tr) =>
+              tr.locked
+                ? tr
+                : {
+                    ...tr,
+                    clips: tr.clips.map((c) => {
+                      const orig = origMap.get(c.id);
+                      if (!orig) return c;
+                      const ns = Number((orig.origStart + clampedDelta).toFixed(2));
+                      const ne = Number((orig.origEnd + clampedDelta).toFixed(2));
+                      return { ...c, startSec: ns, endSec: ne };
+                    }),
+                  }
+            ),
+          }),
+          { recordHistory: false }
+        );
+        setSnapGuideSec(nextGuide);
+        return;
+      }
 
       let targetTrackId = d.trackId;
       if (d.mode === 'move' && lanesContainerRef.current) {
@@ -389,7 +529,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         const relY = e.clientY - lanesRect.top;
         const rowH = 38;
         const rowIdx = Math.max(0, Math.min(proj.tracks.length - 1, Math.floor(relY / rowH)));
-        if (proj.tracks[rowIdx]) {
+        if (proj.tracks[rowIdx] && !proj.tracks[rowIdx].locked) {
           targetTrackId = proj.tracks[rowIdx].id;
         }
       }
@@ -491,6 +631,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         rafPending = 0;
       }
       setSnapGuideSec(null);
+      setMarqueeRect(null);
     };
 
     window.addEventListener('pointermove', onPointerMove);
@@ -500,7 +641,383 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       window.removeEventListener('pointerup', onPointerUp);
       if (rafPending) cancelAnimationFrame(rafPending);
     };
-  }, [magneticSnap, onChangeProject, onSeek, pxToSec]);
+  }, [magneticSnap, onChangeProject, onSeek, onSelectClip, pxToSec, snapSec]);
+
+  // Smooth Ctrl+Wheel cursor-anchored zoom (1x..8x) and Shift+Wheel horizontal pan
+  useEffect(() => {
+    const scroller = timelineScrollRef?.current;
+    if (!scroller) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const rect = scroller.getBoundingClientRect();
+        const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        const prevZoom = zoomLevelRef.current;
+        const prevScrollW = Math.max(1, scroller.scrollWidth);
+        const anchorRatio = (scroller.scrollLeft + relX) / prevScrollW;
+        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+        const nextZoom = Number(Math.max(1, Math.min(8, prevZoom * factor)).toFixed(2));
+        if (Math.abs(nextZoom - prevZoom) < 0.01) return;
+        zoomLevelRef.current = nextZoom;
+        setZoomLevel(nextZoom);
+        requestAnimationFrame(() => {
+          const nextScrollW = scroller.scrollWidth;
+          scroller.scrollLeft = Math.max(0, anchorRatio * nextScrollW - relX);
+        });
+      } else if (e.shiftKey && scroller.scrollWidth > scroller.clientWidth) {
+        e.preventDefault();
+        scroller.scrollLeft += e.deltaY;
+      }
+    };
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', onWheel);
+  }, [timelineScrollRef]);
+
+  const handleSplitSelected = useCallback(() => {
+    const splitSec = getLiveTime();
+    const targetIds = new Set(selectedClipIdsRef.current);
+    if (targetIds.size === 0 && selectedClipId) targetIds.add(selectedClipId);
+    onChangeProject((prev) => {
+      let changed = false;
+      const tracks = prev.tracks.map((tr) => {
+        if (tr.locked) return tr;
+        const nextClips: TimelineClip[] = [];
+        for (const c of tr.clips) {
+          const shouldSplit =
+            targetIds.size > 0
+              ? targetIds.has(c.id)
+              : splitSec > c.startSec + 0.06 && splitSec < c.endSec - 0.06;
+          if (shouldSplit) {
+            const pair = splitClipAtTime(c, splitSec);
+            if (pair) {
+              nextClips.push(pair[0], pair[1]);
+              changed = true;
+              continue;
+            }
+          }
+          nextClips.push(c);
+        }
+        return changed ? { ...tr, clips: nextClips } : tr;
+      });
+      return changed ? { ...prev, tracks } : prev;
+    });
+  }, [getLiveTime, onChangeProject, selectedClipId]);
+
+  const handleToggleMarkerAtPlayhead = useCallback(() => {
+    const t = Number(getLiveTime().toFixed(2));
+    onChangeProject((prev) => {
+      const existing = prev.markers || [];
+      const near = existing.find((m) => Math.abs(m.timeSec - t) < 0.06);
+      if (near) {
+        return { ...prev, markers: existing.filter((m) => m.id !== near.id) };
+      }
+      const mk: TimelineMarker = {
+        id: uid('mk'),
+        timeSec: t,
+        label: `M${existing.length + 1}`,
+        color: '#F59E0B',
+      };
+      return { ...prev, markers: [...existing, mk].sort((a, b) => a.timeSec - b.timeSec) };
+    });
+  }, [getLiveTime, onChangeProject]);
+
+  const handleSetWorkAreaEdge = useCallback(
+    (edge: 'in' | 'out') => {
+      const t = Number(getLiveTime().toFixed(2));
+      onChangeProject((prev) => {
+        const cur = prev.workArea || { startSec: 0, endSec: prev.durationSec, enabled: true };
+        if (edge === 'in') {
+          const startSec = Math.max(0, Math.min(prev.durationSec - 0.1, t));
+          const endSec = Math.max(startSec + 0.1, Math.min(prev.durationSec, cur.endSec));
+          return { ...prev, workArea: { startSec, endSec, enabled: true } };
+        }
+        const endSec = Math.max(0.1, Math.min(prev.durationSec, t));
+        const startSec = Math.max(0, Math.min(endSec - 0.1, cur.startSec));
+        return { ...prev, workArea: { startSec, endSec, enabled: true } };
+      });
+    },
+    [getLiveTime, onChangeProject]
+  );
+
+  const handleToggleWorkArea = useCallback(() => {
+    onChangeProject((prev) => {
+      const cur = prev.workArea || { startSec: 0, endSec: prev.durationSec, enabled: false };
+      return { ...prev, workArea: { ...cur, enabled: !cur.enabled } };
+    });
+  }, [onChangeProject]);
+
+  const handleTimeStretchSelected = useCallback(
+    (factor: number) => {
+      const ids = new Set(selectedClipIdsRef.current);
+      if (ids.size === 0 && selectedClipId) ids.add(selectedClipId);
+      if (ids.size === 0) return;
+      onChangeProject((prev) => {
+        const picked: TimelineClip[] = [];
+        for (const tr of prev.tracks) {
+          if (tr.locked) continue;
+          for (const c of tr.clips) {
+            if (ids.has(c.id)) picked.push(c);
+          }
+        }
+        if (picked.length === 0) return prev;
+        const anchor = Math.min(...picked.map((c) => c.startSec));
+        return {
+          ...prev,
+          tracks: prev.tracks.map((tr) =>
+            tr.locked
+              ? tr
+              : {
+                  ...tr,
+                  clips: tr.clips.map((c) => {
+                    if (!ids.has(c.id)) return c;
+                    const ns = Math.max(0, Math.min(prev.durationSec - 0.08, anchor + (c.startSec - anchor) * factor));
+                    const ne = Math.max(ns + 0.08, Math.min(prev.durationSec, anchor + (c.endSec - anchor) * factor));
+                    return { ...c, startSec: Number(ns.toFixed(2)), endSec: Number(ne.toFixed(2)) };
+                  }),
+                }
+          ),
+        };
+      });
+    },
+    [onChangeProject, selectedClipId]
+  );
+
+  const handleNudgeSelected = useCallback(
+    (deltaSec: number) => {
+      const ids = new Set(selectedClipIdsRef.current);
+      if (ids.size === 0 && selectedClipId) ids.add(selectedClipId);
+      if (ids.size === 0) return;
+      onChangeProject((prev) => {
+        const picked: TimelineClip[] = [];
+        for (const tr of prev.tracks) {
+          if (tr.locked) continue;
+          for (const c of tr.clips) {
+            if (ids.has(c.id)) picked.push(c);
+          }
+        }
+        if (picked.length === 0) return prev;
+        const minS = Math.min(...picked.map((c) => c.startSec));
+        const maxE = Math.max(...picked.map((c) => c.endSec));
+        const clamped = Math.max(-minS, Math.min(prev.durationSec - maxE, deltaSec));
+        if (Math.abs(clamped) < 0.001) return prev;
+        return {
+          ...prev,
+          tracks: prev.tracks.map((tr) =>
+            tr.locked
+              ? tr
+              : {
+                  ...tr,
+                  clips: tr.clips.map((c) =>
+                    !ids.has(c.id)
+                      ? c
+                      : {
+                          ...c,
+                          startSec: Number((c.startSec + clamped).toFixed(2)),
+                          endSec: Number((c.endSec + clamped).toFixed(2)),
+                        }
+                  ),
+                }
+          ),
+        };
+      });
+    },
+    [onChangeProject, selectedClipId]
+  );
+
+  // NLE Keyboard Shortcuts: S (Split), I/O (Work Area), M (Marker), [/] (Jump Marker), Alt+Arrows (Nudge), Ctrl+C/V (Copy/Paste), Batch Del/Ctrl+D
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
+      if (tag === 'INPUT') {
+        const inputType = (targetEl as HTMLInputElement).type;
+        if (
+          inputType !== 'range' &&
+          inputType !== 'checkbox' &&
+          inputType !== 'radio' &&
+          inputType !== 'color' &&
+          inputType !== 'button'
+        ) {
+          return;
+        }
+      }
+
+      const lower = e.key.toLowerCase();
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (lower === 's') {
+          e.preventDefault();
+          handleSplitSelected();
+          return;
+        }
+        if (lower === 'i') {
+          e.preventDefault();
+          handleSetWorkAreaEdge('in');
+          return;
+        }
+        if (lower === 'o') {
+          e.preventDefault();
+          handleSetWorkAreaEdge('out');
+          return;
+        }
+        if (lower === 'm') {
+          e.preventDefault();
+          handleToggleMarkerAtPlayhead();
+          return;
+        }
+        if (e.key === '[' || e.key === ']') {
+          const markers = projectRef.current.markers || [];
+          if (markers.length === 0) return;
+          e.preventDefault();
+          const t = getLiveTime();
+          if (e.key === '[') {
+            const prevMk = [...markers].reverse().find((m) => m.timeSec < t - 0.03);
+            if (prevMk) onSeek(prevMk.timeSec);
+          } else {
+            const nextMk = markers.find((m) => m.timeSec > t + 0.03);
+            if (nextMk) onSeek(nextMk.timeSec);
+          }
+          return;
+        }
+      }
+
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        const step = e.shiftKey ? 0.25 : Math.max(0.05, snapSec || 0.05);
+        handleNudgeSelected(e.key === 'ArrowLeft' ? -step : step);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && lower === 'c') {
+        const ids = new Set(selectedClipIdsRef.current);
+        if (ids.size === 0 && selectedClipId) ids.add(selectedClipId);
+        if (ids.size === 0) return;
+        const items: Array<{ trackId: string; clip: TimelineClip }> = [];
+        for (const tr of projectRef.current.tracks) {
+          for (const c of tr.clips) {
+            if (ids.has(c.id)) items.push({ trackId: tr.id, clip: c });
+          }
+        }
+        if (items.length > 0) {
+          const minS = Math.min(...items.map((x) => x.clip.startSec));
+          clipboardRef.current = items.map((x) => ({
+            trackId: x.trackId,
+            clip: { ...x.clip, params: { ...x.clip.params } },
+            offsetSec: x.clip.startSec - minS,
+          }));
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && lower === 'v' && clipboardRef.current.length > 0) {
+        e.preventDefault();
+        const pasteAt = getLiveTime();
+        const newIds: string[] = [];
+        onChangeProject((prev) => {
+          const additions = new Map<string, TimelineClip[]>();
+          for (const item of clipboardRef.current) {
+            const len = Math.max(0.08, item.clip.endSec - item.clip.startSec);
+            const ns = Math.max(0, Math.min(prev.durationSec - len, pasteAt + item.offsetSec));
+            const ne = Math.min(prev.durationSec, ns + len);
+            const clone: TimelineClip = {
+              ...item.clip,
+              id: uid('clip'),
+              startSec: Number(ns.toFixed(2)),
+              endSec: Number(ne.toFixed(2)),
+              params: { ...item.clip.params },
+              ...(item.clip.visibility ? { visibility: { ...item.clip.visibility } } : {}),
+            };
+            newIds.push(clone.id);
+            const validTrack =
+              prev.tracks.find((t) => t.id === item.trackId && !t.locked)?.id ||
+              prev.tracks.find((t) => !t.locked)?.id;
+            if (validTrack) {
+              const list = additions.get(validTrack) || [];
+              list.push(clone);
+              additions.set(validTrack, list);
+            }
+          }
+          if (additions.size === 0) return prev;
+          return {
+            ...prev,
+            tracks: prev.tracks.map((tr) => {
+              const add = additions.get(tr.id);
+              return add ? { ...tr, clips: [...tr.clips, ...add] } : tr;
+            }),
+          };
+        });
+        if (newIds.length > 0) {
+          setSelectedClipIds(newIds);
+          onSelectClip(newIds[0]);
+        }
+        return;
+      }
+
+      // Batch Delete / Duplicate when multi-selecting (>1 clip)
+      if (selectedClipIdsRef.current.length > 1) {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          e.stopPropagation();
+          const ids = new Set(selectedClipIdsRef.current);
+          onChangeProject((prev) => ({
+            ...prev,
+            tracks: prev.tracks.map((tr) =>
+              tr.locked ? tr : { ...tr, clips: tr.clips.filter((c) => !ids.has(c.id)) }
+            ),
+          }));
+          setSelectedClipIds([]);
+          onSelectClip(null);
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && lower === 'd') {
+          e.preventDefault();
+          e.stopPropagation();
+          const ids = new Set(selectedClipIdsRef.current);
+          const dupIds: string[] = [];
+          onChangeProject((prev) => ({
+            ...prev,
+            tracks: prev.tracks.map((tr) => {
+              if (tr.locked) return tr;
+              const clones: TimelineClip[] = [];
+              for (const c of tr.clips) {
+                if (!ids.has(c.id)) continue;
+                const len = c.endSec - c.startSec;
+                const ns = Math.min(prev.durationSec - len, c.endSec + 0.12);
+                const clone: TimelineClip = {
+                  ...c,
+                  id: uid('clip'),
+                  startSec: Number(Math.max(0, ns).toFixed(2)),
+                  endSec: Number(Math.min(prev.durationSec, Math.max(0, ns) + len).toFixed(2)),
+                  params: { ...c.params },
+                  ...(c.visibility ? { visibility: { ...c.visibility } } : {}),
+                };
+                dupIds.push(clone.id);
+                clones.push(clone);
+              }
+              return clones.length > 0 ? { ...tr, clips: [...tr.clips, ...clones] } : tr;
+            }),
+          }));
+          if (dupIds.length > 0) {
+            setSelectedClipIds(dupIds);
+            onSelectClip(dupIds[0]);
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    getLiveTime,
+    handleNudgeSelected,
+    handleSetWorkAreaEdge,
+    handleSplitSelected,
+    handleToggleMarkerAtPlayhead,
+    onChangeProject,
+    onSeek,
+    onSelectClip,
+    selectedClipId,
+    snapSec,
+  ]);
 
   const startScrub = (e: React.PointerEvent) => {
     const rect = tracksAreaRef.current?.getBoundingClientRect();
@@ -516,6 +1033,22 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     onSeek(pxToSec(e.clientX, rect.left, rect.width));
   };
 
+  const startMarquee = (e: React.PointerEvent) => {
+    if (e.button !== 0 || !lanesContainerRef.current) return;
+    marqueeDraggedRef.current = false;
+    const rect = lanesContainerRef.current.getBoundingClientRect();
+    dragRef.current = {
+      mode: 'marquee',
+      originX: e.clientX,
+      originY: e.clientY,
+      origStart: 0,
+      origEnd: 0,
+      rectLeft: rect.left,
+      rectTop: rect.top,
+      rectWidth: rect.width,
+    };
+  };
+
   const startClipDrag = (
     e: React.PointerEvent,
     mode: 'move' | 'resize-l' | 'resize-r',
@@ -523,12 +1056,46 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     clip: TimelineClip
   ) => {
     e.stopPropagation();
+    const tr = projectRef.current.tracks.find((t) => t.id === trackId);
+    if (tr?.locked) return;
     const rect = tracksAreaRef.current?.getBoundingClientRect();
     if (!rect) return;
+
+    if (e.shiftKey && mode === 'move') {
+      setSelectedClipIds((prev) => {
+        const next = prev.includes(clip.id) ? prev.filter((id) => id !== clip.id) : [...prev, clip.id];
+        onSelectClip(next[next.length - 1] ?? null);
+        return next;
+      });
+      setSelectedTrackId(trackId);
+      return;
+    }
+
+    const activeIds = selectedClipIdsRef.current.includes(clip.id)
+      ? selectedClipIdsRef.current
+      : [clip.id];
+    if (!selectedClipIdsRef.current.includes(clip.id)) {
+      setSelectedClipIds([clip.id]);
+    }
+
+    let batchOrig: Array<{ id: string; origStart: number; origEnd: number }> | undefined;
+    if (mode === 'move' && activeIds.length > 1) {
+      const idSet = new Set(activeIds);
+      batchOrig = [];
+      for (const track of projectRef.current.tracks) {
+        if (track.locked) continue;
+        for (const c of track.clips) {
+          if (idSet.has(c.id)) {
+            batchOrig.push({ id: c.id, origStart: c.startSec, origEnd: c.endSec });
+          }
+        }
+      }
+    }
+
     onPushUndoSnapshot?.();
     onSelectClip(clip.id);
     setSelectedTrackId(trackId);
-    if (mode === 'move') {
+    if (mode === 'move' && activeIds.length === 1) {
       onSeek(Number(((clip.startSec + clip.endSec) * 0.5).toFixed(2)));
     }
     dragRef.current = {
@@ -540,6 +1107,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       origEnd: clip.endSec,
       rectLeft: rect.left,
       rectWidth: rect.width,
+      batchOrig,
     };
   };
 
@@ -555,6 +1123,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setDropHoverTarget(null);
+    if (projectRef.current.tracks.find((t) => t.id === trackId)?.locked) return;
     const paramKey = readDraggedParam(e);
     if (!paramKey) return;
     const initVal = defaultValueForAddedParam(paramKey, currentParams);
@@ -579,6 +1148,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setDropHoverTarget(null);
+    if (projectRef.current.tracks.find((t) => t.id === trackId)?.locked) return;
     const paramKey = readDraggedParam(e);
     if (!paramKey) return;
     const rect = tracksAreaRef.current?.getBoundingClientRect();
@@ -729,6 +1299,31 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       ),
     }));
     onSelectClip(null);
+  };
+
+  const handleReorderTrack = (trackId: string, dir: -1 | 1) => {
+    onChangeProject((prev) => {
+      const idx = prev.tracks.findIndex((t) => t.id === trackId);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.tracks.length) return prev;
+      const tracks = [...prev.tracks];
+      const [moved] = tracks.splice(idx, 1);
+      tracks.splice(nextIdx, 0, moved);
+      return { ...prev, tracks };
+    });
+  };
+
+  const handleCycleTrackColor = (trackId: string) => {
+    onChangeProject((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t, i) => {
+        if (t.id !== trackId) return t;
+        const curColor = t.color || TRACK_COLORS[i % TRACK_COLORS.length];
+        const curIdx = TRACK_COLORS.indexOf(curColor);
+        const nextColor = TRACK_COLORS[(curIdx + 1) % TRACK_COLORS.length];
+        return { ...t, color: nextColor };
+      }),
+    }));
   };
 
   const handleAddTrack = () => {
@@ -900,20 +1495,72 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {/* Timeline Zoom 1x / 2x / 4x */}
-          <div className="inline-flex rounded-md border border-[#E2DDD3] bg-[#F5F2EB] p-0.5">
+          {/* Work Area In/Out & Marker Controls */}
+          <div className="inline-flex items-center rounded-md border border-[#E2DDD3] bg-[#F5F2EB] p-0.5 text-[9.5px] font-mono-num">
+            <Tip text="Đặt điểm bắt đầu vùng lặp Work Area (I)">
+              <button
+                type="button"
+                onClick={() => handleSetWorkAreaEdge('in')}
+                className="px-1 py-0.5 rounded text-[#5C5750] hover:bg-white hover:text-[#254EDB] cursor-pointer"
+              >
+                I
+              </button>
+            </Tip>
+            <Tip text="Bật/tắt lặp riêng trong vùng Work Area">
+              <button
+                type="button"
+                onClick={handleToggleWorkArea}
+                className={`px-1 py-0.5 rounded font-semibold cursor-pointer ${
+                  project.workArea?.enabled
+                    ? 'bg-[#254EDB] text-white'
+                    : 'text-[#6D675F] hover:bg-white'
+                }`}
+              >
+                WA
+              </button>
+            </Tip>
+            <Tip text="Đặt điểm kết thúc vùng lặp Work Area (O)">
+              <button
+                type="button"
+                onClick={() => handleSetWorkAreaEdge('out')}
+                className="px-1 py-0.5 rounded text-[#5C5750] hover:bg-white hover:text-[#254EDB] cursor-pointer"
+              >
+                O
+              </button>
+            </Tip>
+          </div>
+
+          <Tip text="Cắm / gỡ cờ Marker tại playhead (M) · Nhảy mốc: [ / ]">
+            <button
+              type="button"
+              onClick={handleToggleMarkerAtPlayhead}
+              className="p-1 rounded-md border border-[#DFD9CE] bg-white hover:border-[#F59E0B] text-[#B45309] cursor-pointer"
+            >
+              <Flag className="w-3 h-3" />
+            </button>
+          </Tip>
+
+          {/* Smooth Timeline Zoom (Ctrl+Wheel 1x..8x + Fit) */}
+          <div className="inline-flex items-center rounded-md border border-[#E2DDD3] bg-[#F5F2EB] p-0.5">
             {([1, 2, 4] as const).map((z) => (
               <button
                 key={z}
                 type="button"
                 onClick={() => setZoomLevel(z)}
                 className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono-num cursor-pointer ${
-                  zoomLevel === z ? 'bg-white text-[#254EDB] font-semibold shadow-xs' : 'text-[#6D675F]'
+                  Math.abs(zoomLevel - z) < 0.05 ? 'bg-white text-[#254EDB] font-semibold shadow-xs' : 'text-[#6D675F]'
                 }`}
               >
-                {z}×
+                {z === 1 ? 'Fit' : `${z}×`}
               </button>
             ))}
+            {Math.abs(zoomLevel - 1) >= 0.05 &&
+              Math.abs(zoomLevel - 2) >= 0.05 &&
+              Math.abs(zoomLevel - 4) >= 0.05 && (
+                <span className="px-1 text-[9.5px] font-mono-num font-semibold text-[#254EDB]">
+                  {zoomLevel.toFixed(1)}×
+                </span>
+              )}
           </div>
 
           {/* Layout Mode Switcher (Portrait Right | Portrait Left | Classic) */}
@@ -1182,10 +1829,15 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   <div className="font-sans font-semibold text-white pb-1 border-b border-white/10">Phím tắt</div>
                   <div className="flex justify-between"><span>Space</span><span className="text-white/70">Play / Pause</span></div>
                   <div className="flex justify-between"><span>← / →</span><span className="text-white/70">±0.05s (Shift ±0.25s)</span></div>
-                  <div className="flex justify-between"><span>0 / Home</span><span className="text-white/70">Về 0.00s</span></div>
-                  <div className="flex justify-between"><span>Ctrl+Z / Y</span><span className="text-white/70">Undo / Redo</span></div>
+                  <div className="flex justify-between"><span>Alt + ← / →</span><span className="text-white/70">Dịch clip đã chọn</span></div>
+                  <div className="flex justify-between"><span>S</span><span className="text-white/70">Cắt đôi clip tại kim</span></div>
+                  <div className="flex justify-between"><span>I / O</span><span className="text-white/70">Vùng lặp Work Area</span></div>
+                  <div className="flex justify-between"><span>M / [ / ]</span><span className="text-white/70">Cắm & nhảy Marker</span></div>
+                  <div className="flex justify-between"><span>Ctrl+C / V</span><span className="text-white/70">Copy & dán tại kim</span></div>
                   <div className="flex justify-between"><span>Ctrl+D / Del</span><span className="text-white/70">Nhân bản / Xóa</span></div>
-                  <div className="flex justify-between"><span>Shift + Kéo</span><span className="text-white/70">Kéo thanh mịn</span></div>
+                  <div className="flex justify-between"><span>Ctrl+Z / Y</span><span className="text-white/70">Undo / Redo</span></div>
+                  <div className="flex justify-between"><span>Ctrl+Cuộn</span><span className="text-white/70">Zoom quanh chuột</span></div>
+                  <div className="flex justify-between"><span>Shift+Click</span><span className="text-white/70">Chọn nhiều clip</span></div>
                 </div>,
                 document.body
               )}
@@ -1296,6 +1948,38 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {selectedClipIds.length > 1 && (
+                <span className="px-1.5 py-0.5 rounded bg-[#254EDB] text-white text-[9.5px] font-semibold font-mono-num">
+                  {selectedClipIds.length} clips
+                </span>
+              )}
+              <Tip text="Cắt đôi clip tại kim thời gian (S)">
+                <button
+                  type="button"
+                  onClick={handleSplitSelected}
+                  className="p-1 rounded border border-[#CBD5E1] bg-white hover:text-[#254EDB] text-[#475569] cursor-pointer"
+                >
+                  <Scissors className="w-3 h-3" />
+                </button>
+              </Tip>
+              <Tip text="Tăng tốc 1.25× cụm clip đang chọn">
+                <button
+                  type="button"
+                  onClick={() => handleTimeStretchSelected(0.8)}
+                  className="px-1 py-0.5 rounded border border-[#CBD5E1] bg-white hover:text-[#254EDB] text-[9.5px] font-mono-num text-[#475569] cursor-pointer"
+                >
+                  0.8×
+                </button>
+              </Tip>
+              <Tip text="Làm chậm 0.8× cụm clip đang chọn">
+                <button
+                  type="button"
+                  onClick={() => handleTimeStretchSelected(1.25)}
+                  className="px-1 py-0.5 rounded border border-[#CBD5E1] bg-white hover:text-[#254EDB] text-[9.5px] font-mono-num text-[#475569] cursor-pointer"
+                >
+                  1.25×
+                </button>
+              </Tip>
               <Tip text="Chụp toàn bộ thanh trượt đang thay đổi vào clip">
                 <button
                   type="button"
@@ -1368,32 +2052,106 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             </div>
           )}
 
-          {project.tracks.map((tr) => {
+          {project.tracks.map((tr, trIdx) => {
             const activeTr = tr.id === selectedTrackId;
+            const trColor = tr.color || TRACK_COLORS[trIdx % TRACK_COLORS.length];
             return (
               <div
                 key={tr.id}
                 onClick={() => setSelectedTrackId(tr.id)}
-                className={`h-[38px] px-2 border-b border-[#EAE5DC] flex items-center justify-between gap-1 text-[10.5px] cursor-pointer ${
+                className={`group/tr h-[38px] px-1.5 border-b border-[#EAE5DC] flex items-center justify-between gap-1 text-[10px] cursor-pointer ${
                   activeTr ? 'bg-white font-semibold text-[#1A1917]' : 'text-[#5C5750] hover:bg-white/60'
                 }`}
               >
-                <span className="truncate">{tr.name}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onChangeProject((prev) => ({
-                      ...prev,
-                      tracks: prev.tracks.map((t) => (t.id === tr.id ? { ...t, muted: !t.muted } : t)),
-                    }));
-                  }}
-                  className={`p-0.5 rounded cursor-pointer ${
-                    tr.muted ? 'text-[#DC2626]' : 'text-[#9B958B] hover:text-[#1A1917]'
-                  }`}
-                >
-                  {tr.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
-                </button>
+                <div className="flex items-center gap-1 min-w-0">
+                  <button
+                    type="button"
+                    title="Đổi màu track"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCycleTrackColor(tr.id);
+                    }}
+                    style={{ backgroundColor: trColor }}
+                    className="w-2 h-2 rounded-full shrink-0 cursor-pointer hover:scale-125 transition-transform"
+                  />
+                  <span className="truncate">{tr.name}</span>
+                </div>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <div className="hidden group-hover/tr:flex flex-col -space-y-1">
+                    <button
+                      type="button"
+                      title="Đẩy track lên"
+                      disabled={trIdx === 0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleReorderTrack(tr.id, -1);
+                      }}
+                      className="text-[#8C867C] hover:text-[#1A1917] disabled:opacity-25 cursor-pointer"
+                    >
+                      <ChevronUp className="w-2.5 h-2.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Đẩy track xuống"
+                      disabled={trIdx === project.tracks.length - 1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleReorderTrack(tr.id, 1);
+                      }}
+                      className="text-[#8C867C] hover:text-[#1A1917] disabled:opacity-25 cursor-pointer"
+                    >
+                      <ChevronDown className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    title="Solo track"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChangeProject((prev) => ({
+                        ...prev,
+                        tracks: prev.tracks.map((t) => (t.id === tr.id ? { ...t, solo: !t.solo } : t)),
+                      }));
+                    }}
+                    className={`px-1 rounded text-[9px] font-bold cursor-pointer ${
+                      tr.solo ? 'bg-[#F59E0B] text-white' : 'text-[#9B958B] hover:text-[#1A1917]'
+                    }`}
+                  >
+                    S
+                  </button>
+                  <button
+                    type="button"
+                    title={tr.locked ? 'Mở khóa track' : 'Khóa track'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChangeProject((prev) => ({
+                        ...prev,
+                        tracks: prev.tracks.map((t) => (t.id === tr.id ? { ...t, locked: !t.locked } : t)),
+                      }));
+                    }}
+                    className={`p-0.5 rounded cursor-pointer ${
+                      tr.locked ? 'text-[#254EDB]' : 'text-[#9B958B] hover:text-[#1A1917]'
+                    }`}
+                  >
+                    {tr.locked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    title={tr.muted ? 'Bật track' : 'Tắt tiếng/ẩn track'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChangeProject((prev) => ({
+                        ...prev,
+                        tracks: prev.tracks.map((t) => (t.id === tr.id ? { ...t, muted: !t.muted } : t)),
+                      }));
+                    }}
+                    className={`p-0.5 rounded cursor-pointer ${
+                      tr.muted ? 'text-[#DC2626]' : 'text-[#9B958B] hover:text-[#1A1917]'
+                    }`}
+                  >
+                    {tr.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -1412,6 +2170,16 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               onPointerDown={startScrub}
               className="sticky top-0 z-20 h-6 border-b border-[#E4DFD5] bg-[#F5F2EB]/95 backdrop-blur-xs cursor-ew-resize"
             >
+              {/* Work Area Highlight Band */}
+              {project.workArea?.enabled && (
+                <div
+                  className="pointer-events-none absolute top-0 bottom-0 bg-[#254EDB]/20 border-x-2 border-[#254EDB]"
+                  style={{
+                    left: `${(Math.max(0, project.workArea.startSec) / project.durationSec) * 100}%`,
+                    width: `${(Math.max(0.05, project.workArea.endSec - project.workArea.startSec) / project.durationSec) * 100}%`,
+                  }}
+                />
+              )}
               {ticks.map((t) => {
                 const pct = (t / project.durationSec) * 100;
                 return (
@@ -1424,6 +2192,31 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   </div>
                 );
               })}
+              {/* Clickable Timeline Markers (click = seek, right-click = delete) */}
+              {(project.markers || []).map((mk) => (
+                <button
+                  key={mk.id}
+                  type="button"
+                  title={`${mk.label} (${mk.timeSec.toFixed(2)}s) — Click để nhảy tới, chuột phải để xóa`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSeek(mk.timeSec);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onChangeProject((prev) => ({
+                      ...prev,
+                      markers: (prev.markers || []).filter((m) => m.id !== mk.id),
+                    }));
+                  }}
+                  style={{ left: `${(mk.timeSec / project.durationSec) * 100}%` }}
+                  className="absolute top-0.5 -translate-x-1/2 px-1 py-0 rounded bg-[#F59E0B] text-white text-[8.5px] font-bold shadow-xs hover:brightness-110 cursor-pointer z-30"
+                >
+                  {mk.label}
+                </button>
+              ))}
             </div>
 
             {/* Audio Waveform Lane */}
@@ -1433,18 +2226,26 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               </div>
             )}
 
-            {/* Track Lanes */}
-            <div ref={lanesContainerRef}>
+            {/* Track Lanes (drag on empty space for Marquee multi-select) */}
+            <div ref={lanesContainerRef} onPointerDown={startMarquee} className="relative">
               {project.tracks.map((tr) => {
                 const isLaneHover = dropHoverTarget === `lane:${tr.id}`;
+                const hasAnySolo = project.tracks.some((t) => t.solo);
+                const isInactive = hasAnySolo ? !tr.solo : tr.muted;
                 return (
                   <div
                     key={tr.id}
                     onClick={() => {
+                      if (marqueeDraggedRef.current) {
+                        marqueeDraggedRef.current = false;
+                        return;
+                      }
                       setSelectedTrackId(tr.id);
+                      setSelectedClipIds([]);
                       onSelectClip(null);
                     }}
                     onDragOver={(e) => {
+                      if (tr.locked) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'copy';
                       if (dropHoverTarget !== `lane:${tr.id}`) setDropHoverTarget(`lane:${tr.id}`);
@@ -1454,14 +2255,14 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     }}
                     onDrop={(e) => handleDropOnTrackLane(e, tr.id)}
                     className={`relative h-[38px] border-b border-[#EFECE4] transition-colors ${
-                      tr.muted ? 'opacity-40' : ''
-                    } ${isLaneHover ? 'bg-[#EEF2FD]' : ''}`}
+                      isInactive ? 'opacity-40' : ''
+                    } ${tr.locked ? 'bg-[#F5F2EB]/70' : ''} ${isLaneHover ? 'bg-[#EEF2FD]' : ''}`}
                   >
                     {tr.clips.map((clip) => {
                       const leftPct = (clip.startSec / project.durationSec) * 100;
                       const widthPct = Math.max(1.4, ((clip.endSec - clip.startSec) / project.durationSec) * 100);
                       const isNarrow = widthPct * zoomLevel < 5.5;
-                      const isSel = clip.id === selectedClipId;
+                      const isSel = clip.id === selectedClipId || selectedClipIds.includes(clip.id);
                       const isClipHover = dropHoverTarget === `clip:${clip.id}`;
                       const pCount = Object.keys(clip.params).length;
 
@@ -1529,6 +2330,18 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   </div>
                 );
               })}
+              {/* Marquee Multi-Select Box */}
+              {marqueeRect && (
+                <div
+                  style={{
+                    left: marqueeRect.left,
+                    top: marqueeRect.top,
+                    width: marqueeRect.width,
+                    height: marqueeRect.height,
+                  }}
+                  className="pointer-events-none absolute border border-[#254EDB] bg-[#254EDB]/15 rounded-xs z-30"
+                />
+              )}
             </div>
 
             {/* Drop Zone for New Track */}

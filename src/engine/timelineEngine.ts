@@ -14,10 +14,26 @@ export interface TimelineClip {
   visibility?: Record<string, boolean>; // Optional part visibility override during [startSec..endSec]
 }
 
+export interface TimelineMarker {
+  id: string;
+  timeSec: number;
+  label: string;
+  color?: string;
+}
+
+export interface TimelineWorkArea {
+  startSec: number;
+  endSec: number;
+  enabled: boolean;
+}
+
 export interface TimelineTrack {
   id: string;
   name: string;
   muted: boolean;
+  solo?: boolean;
+  locked?: boolean;
+  color?: string;
   clips: TimelineClip[];
 }
 
@@ -25,6 +41,8 @@ export interface TimelineProject {
   version: 1;
   durationSec: number;
   tracks: TimelineTrack[];
+  markers?: TimelineMarker[];
+  workArea?: TimelineWorkArea;
 }
 
 export interface SavedTimelineMacro {
@@ -136,9 +154,17 @@ export function evaluateTimeline(
     out[k] = baseParams[k] ?? PARAM_META[k].defaultVal;
   }
 
+  let hasSolo = false;
+  for (let ti = 0; ti < project.tracks.length; ti++) {
+    if (project.tracks[ti].solo) {
+      hasSolo = true;
+      break;
+    }
+  }
+
   for (let ti = 0; ti < project.tracks.length; ti++) {
     const track = project.tracks[ti];
-    if (track.muted) continue;
+    if (hasSolo ? !track.solo : track.muted) continue;
 
     const clips = track.clips;
     for (let ci = 0; ci < clips.length; ci++) {
@@ -182,10 +208,17 @@ export function evaluateTimelineVisibility(
   project: TimelineProject,
   timeSec: number
 ): Record<string, boolean> | null {
+  let hasSolo = false;
+  for (let ti = 0; ti < project.tracks.length; ti++) {
+    if (project.tracks[ti].solo) {
+      hasSolo = true;
+      break;
+    }
+  }
   let overrides: Record<string, boolean> | null = null;
   for (let ti = 0; ti < project.tracks.length; ti++) {
     const track = project.tracks[ti];
-    if (track.muted) continue;
+    if (hasSolo ? !track.solo : track.muted) continue;
     for (let ci = 0; ci < track.clips.length; ci++) {
       const clip = track.clips[ci];
       if (!clip.visibility) continue;
@@ -196,6 +229,28 @@ export function evaluateTimelineVisibility(
     }
   }
   return overrides;
+}
+
+/**
+ * Splits a clip cleanly into two clips at splitSec if splitSec leaves >= 0.06s on both halves.
+ */
+export function splitClipAtTime(clip: TimelineClip, splitSec: number): [TimelineClip, TimelineClip] | null {
+  const s = Number(splitSec.toFixed(2));
+  if (s <= clip.startSec + 0.06 || s >= clip.endSec - 0.06) return null;
+  const left: TimelineClip = {
+    ...clip,
+    endSec: s,
+    params: { ...clip.params },
+    ...(clip.visibility ? { visibility: { ...clip.visibility } } : {}),
+  };
+  const right: TimelineClip = {
+    ...clip,
+    id: uid('clip'),
+    startSec: s,
+    params: { ...clip.params },
+    ...(clip.visibility ? { visibility: { ...clip.visibility } } : {}),
+  };
+  return [left, right];
 }
 
 export function uid(prefix: string): string {
