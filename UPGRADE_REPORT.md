@@ -222,4 +222,30 @@ git diff 6d2f106 --stat
 
 # Tạo nhánh mới trước khi bắt đầu làm V3 (giữ master luôn sạch)
 git checkout -b feat/v3-deep-rigging
+KomaRig – quy tắc cho agent (đọc mỗi lượt, giữ ngắn)
+Dự án: KomaRig Studio V2 (React 19 + TypeScript + Vite + Tailwind 4, renderer WebGL 2D tự viết, chạy 100% cục bộ).
+Bản đồ chi tiết: đọc `UPGRADE_REPORT.md` (mục 1–5 và mục 11) trước khi sửa code.
+Quy trình
+Mỗi cuộc chat chỉ làm MỘT việc được giao. Không tự thêm tính năng ngoài yêu cầu.
+Làm trên nhánh git riêng (vd. `feat/v2.1`). Không commit khi chưa được người dùng đồng ý.
+Trước khi sửa: đưa kế hoạch ngắn (file nào, sửa gì) cho người dùng duyệt.
+Sau khi sửa: chạy `npm run typecheck` và `npm run build`; báo kết quả. Báo cáo tối đa 10 dòng.
+Nhắc người dùng thử bằng mắt trên giao diện (tsc + build chưa chứng minh hình ảnh đúng).
+Không để nhiều agent cùng sửa một file. `App.tsx` và `TimelinePanel.tsx` chỉ do một agent sửa tại một thời điểm.
+Giữ tương thích dữ liệu V2 (`rig.model.json`, timeline, Custom Pins). Không đổi schema khi chưa được yêu cầu.
+KHÔNG đọc / KHÔNG mở
+`node_modules/`, `dist/`, `.git/`: file sinh tự động.
+`.env`: có thể chứa API key. Không mở, không in nội dung.
+`package-lock.json`: file sinh tự động, chỉ mở khi cần xem phiên bản thư viện.
+`docs/` (ảnh minh họa), `public/` (ảnh mẫu): không cần đọc để sửa code.
+`src/i18n/translations.ts`: chỉ chứa chuỗi dịch, chỉ mở khi sửa chuỗi.
+`src/App.tsx` (~3.100 dòng): dùng grep và đọc theo đoạn, không đọc cả file.
+KHÔNG cần làm (đã kiểm chứng là không phải lỗi, hoặc quá lớn so với mục tiêu)
+KHÔNG viết lại vật lý lò xo (`physics.ts`): đã dùng semi-implicit Euler và kẹp dt ≤ 0.04, ổn định.
+KHÔNG đổi mặt nạ đồng tử sang Stencil/FBO: hiện đã dùng mask texture + smoothstep (mép mềm).
+KHÔNG chuyển biến dạng lưới lên GPU, KHÔNG đổi sang premultiplied alpha, KHÔNG thêm WebCodecs/Mediabunny,
+KHÔNG đổi sang Zustand khi chưa có yêu cầu riêng và chưa có test hình ảnh.
+KHÔNG thêm IK, hệ xương, state machine, node-graph, hay đổi framework.
+KHÔNG tách `App.tsx` thành nhiều file trừ khi được giao đúng việc đó.
+KHÔNG đưa AI nặng vào lip-sync (không ONNX/wav2vec2/Wav2Lip).
 ```
