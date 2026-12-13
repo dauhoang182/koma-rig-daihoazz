@@ -1,7 +1,13 @@
-import type { RigParams } from '../types/rig';
+import type { CustomRigPin, RigParams } from '../types/rig';
 import { DEFAULT_RIG_PARAMS } from './presets';
 
 export type ClipCurve = 'peak' | 'ramp' | 'bounce' | 'hold';
+
+export interface PinOffsetOverride {
+  dx?: number;
+  dy?: number;
+  rotDeg?: number;
+}
 
 export interface TimelineClip {
   id: string;
@@ -14,6 +20,7 @@ export interface TimelineClip {
   holdAfter?: boolean; // for ramp curve (default true for V2 compat; false releases after endSec)
   params: Partial<RigParams>;
   visibility?: Record<string, boolean>; // Optional part visibility override during [startSec..endSec]
+  pinOffsets?: Record<string, PinOffsetOverride>; // Optional Custom Rig Pin offsets weighted by clip curve
 }
 
 export interface TimelineMarker {
@@ -256,6 +263,115 @@ export function evaluateTimelineVisibility(
   return overrides;
 }
 
+export function evaluateTimelinePins(
+  project: TimelineProject,
+  timeSec: number,
+  basePins: readonly CustomRigPin[] | undefined,
+  outPool?: CustomRigPin[]
+): CustomRigPin[] | undefined {
+  if (!basePins || basePins.length === 0) return undefined;
+
+  let hasSolo = false;
+  for (let ti = 0; ti < project.tracks.length; ti++) {
+    if (project.tracks[ti].solo) {
+      hasSolo = true;
+      break;
+    }
+  }
+
+  let hasActivePinClip = false;
+  for (let ti = 0; ti < project.tracks.length; ti++) {
+    const track = project.tracks[ti];
+    if (hasSolo ? !track.solo : track.muted) continue;
+    const clips = track.clips;
+    for (let ci = 0; ci < clips.length; ci++) {
+      const clip = clips[ci];
+      if (!clip.pinOffsets) continue;
+      if (evaluateClipWeight(clip, timeSec) > 0.0005) {
+        hasActivePinClip = true;
+        break;
+      }
+    }
+    if (hasActivePinClip) break;
+  }
+
+  if (!hasActivePinClip) return undefined;
+
+  const count = basePins.length;
+  let out: CustomRigPin[];
+  if (outPool) {
+    out = outPool;
+    if (out.length > count) {
+      out.length = count;
+    }
+    for (let i = 0; i < count; i++) {
+      const base = basePins[i];
+      const slot = out[i];
+      if (slot) {
+        slot.id = base.id;
+        slot.name = base.name;
+        slot.x = base.x;
+        slot.y = base.y;
+        slot.radius = base.radius;
+        slot.partIds = base.partIds;
+        slot.dx = base.dx;
+        slot.dy = base.dy;
+        slot.rotDeg = base.rotDeg;
+        slot.spring = base.spring;
+      } else {
+        out[i] = { ...base };
+      }
+    }
+  } else {
+    out = new Array<CustomRigPin>(count);
+    for (let i = 0; i < count; i++) {
+      out[i] = { ...basePins[i] };
+    }
+  }
+
+  for (let ti = 0; ti < project.tracks.length; ti++) {
+    const track = project.tracks[ti];
+    if (hasSolo ? !track.solo : track.muted) continue;
+    const clips = track.clips;
+    for (let ci = 0; ci < clips.length; ci++) {
+      const clip = clips[ci];
+      const pinOffsets = clip.pinOffsets;
+      if (!pinOffsets) continue;
+      const w = evaluateClipWeight(clip, timeSec);
+      if (w <= 0.0005) continue;
+
+      for (let pi = 0; pi < count; pi++) {
+        const pin = out[pi];
+        const off = pinOffsets[pin.id];
+        if (!off) continue;
+        if (off.dx !== undefined) pin.dx += off.dx * w;
+        if (off.dy !== undefined) pin.dy += off.dy * w;
+        if (off.rotDeg !== undefined) pin.rotDeg += off.rotDeg * w;
+      }
+    }
+  }
+
+  for (let pi = 0; pi < count; pi++) {
+    const pin = out[pi];
+    pin.dx = clamp(pin.dx, -0.15, 0.15);
+    pin.dy = clamp(pin.dy, -0.15, 0.15);
+    pin.rotDeg = clamp(pin.rotDeg, -45, 45);
+  }
+
+  return out;
+}
+
+function clonePinOffsets(
+  pinOffsets: Record<string, PinOffsetOverride> | undefined
+): Record<string, PinOffsetOverride> | undefined {
+  if (!pinOffsets) return undefined;
+  const copy: Record<string, PinOffsetOverride> = {};
+  for (const key of Object.keys(pinOffsets)) {
+    copy[key] = { ...pinOffsets[key] };
+  }
+  return copy;
+}
+
 /**
  * Splits a clip cleanly into two clips at splitSec if splitSec leaves >= 0.06s on both halves.
  */
@@ -267,6 +383,7 @@ export function splitClipAtTime(clip: TimelineClip, splitSec: number): [Timeline
     endSec: s,
     params: { ...clip.params },
     ...(clip.visibility ? { visibility: { ...clip.visibility } } : {}),
+    ...(clip.pinOffsets ? { pinOffsets: clonePinOffsets(clip.pinOffsets) } : {}),
   };
   const right: TimelineClip = {
     ...clip,
@@ -274,6 +391,7 @@ export function splitClipAtTime(clip: TimelineClip, splitSec: number): [Timeline
     startSec: s,
     params: { ...clip.params },
     ...(clip.visibility ? { visibility: { ...clip.visibility } } : {}),
+    ...(clip.pinOffsets ? { pinOffsets: clonePinOffsets(clip.pinOffsets) } : {}),
   };
   return [left, right];
 }
@@ -291,6 +409,44 @@ export function createEmptyClip(startSec: number, durationSec = 0.6): TimelineCl
     endSec: Number((startSec + durationSec).toFixed(2)),
     curve: 'peak',
     params: {},
+  };
+}
+
+export function createVisibilityClip(
+  startSec: number,
+  partId: string,
+  visible: boolean,
+  label?: string,
+  durationSec = 0.8
+): TimelineClip {
+  return {
+    id: uid('vis'),
+    label: label ?? (visible ? 'Show Part' : 'Hide Part'),
+    color: '#0D9488',
+    startSec: Number(startSec.toFixed(2)),
+    endSec: Number((startSec + durationSec).toFixed(2)),
+    curve: 'hold',
+    params: {},
+    visibility: { [partId]: visible },
+  };
+}
+
+export function createPinClip(
+  startSec: number,
+  pinId: string,
+  offset: PinOffsetOverride,
+  label?: string,
+  durationSec = 0.7
+): TimelineClip {
+  return {
+    id: uid('pin'),
+    label: label ?? 'Pin Motion',
+    color: '#7C3AED',
+    startSec: Number(startSec.toFixed(2)),
+    endSec: Number((startSec + durationSec).toFixed(2)),
+    curve: 'peak',
+    params: {},
+    pinOffsets: { [pinId]: { ...offset } },
   };
 }
 

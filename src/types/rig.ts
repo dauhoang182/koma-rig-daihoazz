@@ -126,9 +126,11 @@ export interface RigPart {
   followHead: number; // 0 = body space, 1 = full head space
   physicsGroup?: 'none' | 'hair_long' | 'hair_front' | 'arm_l' | 'arm_r' | 'accessory' | 'bust';
   anchorSide?: 'top' | 'bottom' | 'inner' | 'center';
-  source: 'nano-banana-3' | 'local-smart' | 'preset';
+  source: 'nano-banana-3' | 'local-smart' | 'preset' | 'psd' | 'png-folder';
   promptHint?: string;
   alignmentWarning?: string;
+  variantGroup?: string;
+  sourceLayerKey?: string;
 }
 
 export interface AvatarModel {
@@ -140,7 +142,7 @@ export interface AvatarModel {
   parts: RigPart[];
   landmarks: AvatarLandmarks;
   customPins?: CustomRigPin[];
-  createdWith: 'nano-banana-3' | 'local-smart' | 'preset';
+  createdWith: 'nano-banana-3' | 'local-smart' | 'preset' | 'psd' | 'png-folder';
   createdAt: number;
   modelNote?: string;
 }

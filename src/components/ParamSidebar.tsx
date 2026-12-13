@@ -15,10 +15,20 @@ import {
   Activity,
   Search,
   Plus,
+  FlipHorizontal2,
+  Copy,
+  ClipboardPaste,
+  Crosshair,
+  Bookmark,
+  Wrench,
 } from 'lucide-react';
 import type { RigParams } from '../types/rig';
 import { useI18n } from '../i18n/I18nContext';
 import { DEFAULT_RIG_PARAMS } from '../engine/presets';
+import { PARAM_META } from '../engine/timelineEngine';
+import type { CustomExpressionSlot } from '../utils/poseAndExpressionUtils';
+import type { SmartLinkRule } from '../utils/smartLinks';
+import { XYJoystickPad } from './XYJoystickPad';
 import { Tip } from './ui/Tip';
 
 interface ParamSidebarProps {
@@ -40,8 +50,18 @@ interface ParamSidebarProps {
   onToggleBindParam?: (key: keyof RigParams) => void;
   animatedParamKeys?: Set<keyof RigParams>;
   onQuickKeyParam?: (key: keyof RigParams) => void;
+  customExpressions?: CustomExpressionSlot[];
+  onApplyCustomExpression?: (slot: number) => void;
+  onSaveCustomExpression?: (slot: number) => void;
+  onClearCustomExpression?: (slot: number) => void;
+  onMirrorPose?: () => void;
+  onCopyPose?: () => void;
+  onPastePose?: () => void;
+  smartLinks?: SmartLinkRule[];
+  onChangeSmartLinks?: (next: SmartLinkRule[]) => void;
 }
 
+type SidebarMode = 'params' | 'tools';
 type InspectorTab = 'face' | 'physics' | 'all';
 type ParamFilterMode = 'all' | 'clip' | 'modified';
 
@@ -297,12 +317,25 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
   onToggleBindParam,
   animatedParamKeys,
   onQuickKeyParam,
+  customExpressions,
+  onApplyCustomExpression,
+  onSaveCustomExpression,
+  onClearCustomExpression,
+  onMirrorPose,
+  onCopyPose,
+  onPastePose,
+  smartLinks,
+  onChangeSmartLinks,
 }) => {
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>('params');
   const [tab, setTab] = useState<InspectorTab>('all');
   const [sections, setSections] = useState<Record<string, boolean>>(loadSections);
   const [linkBrows, setLinkBrows] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterMode, setFilterMode] = useState<ParamFilterMode>('all');
+  const [newLinkSource, setNewLinkSource] = useState<keyof RigParams>('angleX');
+  const [newLinkTarget, setNewLinkTarget] = useState<keyof RigParams>('bodyAngleX');
+  const [newLinkRatio, setNewLinkRatio] = useState<number>(0.3);
   const { t } = useI18n();
 
   const forceOpenAll = searchQuery.trim().length > 0 || filterMode !== 'all';
@@ -338,6 +371,8 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
 
   const showFace = tab === 'face' || tab === 'all';
   const showPhysics = tab === 'physics' || tab === 'all';
+  const activeToolsCount =
+    (customExpressions?.length ?? 0) + (smartLinks?.filter((r) => r.enabled).length ?? 0);
 
   return (
     <aside
@@ -377,69 +412,38 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
         </div>
       </div>
 
-      {/* Segmented Tabs + Compact 1-Line Active Clip Pill */}
+      {/* Top 2-Tab Switcher: Tham số (Sliders) | Công cụ (XY Pad + Biểu cảm + Smart Links) */}
       <div className="px-3 py-2 border-b border-[#EAE5DC] bg-[#F5F2EB] shrink-0 space-y-1.5">
-        <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#E9E4DA] p-0.5">
-          {[
-            { id: 'all' as InspectorTab, label: t('param.tabAll') },
-            { id: 'face' as InspectorTab, label: t('param.tabFace') },
-            { id: 'physics' as InspectorTab, label: t('param.tabPhysics') },
-          ].map((item) => (
-            <button
-              key={item.id}
-              onClick={() => setTab(item.id)}
-              className={`rounded-md py-1 text-[10.5px] font-medium transition cursor-pointer ${
-                tab === item.id
-                  ? 'bg-white text-[#1A1917] shadow-xs font-semibold'
-                  : 'text-[#6D675F] hover:text-[#1A1917]'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Quick Search & Filter Bar for 33 Params */}
-        <div className="flex items-center gap-1">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-3 h-3 text-[#8C867C] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm tham số..."
-              className="w-full rounded-md border border-[#DFD9CE] bg-white pl-6 pr-5 py-0.5 text-[10.5px] text-[#1A1917] placeholder:text-[#A39D93] focus:outline-none focus:border-[#254EDB]"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#8C867C] hover:text-[#1A1917] cursor-pointer"
-              >
-                <X className="w-2.5 h-2.5" />
-              </button>
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#E9E4DA] p-0.5">
+          <button
+            type="button"
+            onClick={() => setSidebarMode('params')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1 text-[11px] font-medium transition cursor-pointer ${
+              sidebarMode === 'params'
+                ? 'bg-white text-[#1A1917] shadow-xs font-semibold'
+                : 'text-[#6D675F] hover:text-[#1A1917]'
+            }`}
+          >
+            <Sliders className="w-3 h-3 shrink-0" />
+            <span>Tham số</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarMode('tools')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1 text-[11px] font-medium transition cursor-pointer ${
+              sidebarMode === 'tools'
+                ? 'bg-white text-[#254EDB] shadow-xs font-semibold'
+                : 'text-[#6D675F] hover:text-[#1A1917]'
+            }`}
+          >
+            <Wrench className="w-3 h-3 shrink-0" />
+            <span>Công cụ</span>
+            {activeToolsCount > 0 && (
+              <span className="rounded bg-[#254EDB]/12 px-1 py-0.2 font-mono-num text-[9.5px] font-semibold text-[#254EDB] leading-tight">
+                {activeToolsCount}
+              </span>
             )}
-          </div>
-          <div className="inline-flex rounded-md bg-[#E9E4DA] p-0.5 shrink-0 text-[9.5px]">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'clip', label: 'Clip' },
-                { id: 'modified', label: 'Đổi' },
-              ] as Array<{ id: ParamFilterMode; label: string }>
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFilterMode(f.id)}
-                className={`px-1.5 py-0.5 rounded font-medium cursor-pointer ${
-                  filterMode === f.id ? 'bg-white text-[#254EDB] font-semibold shadow-xs' : 'text-[#6D675F]'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+          </button>
         </div>
 
         {activeClipBadge && (
@@ -456,11 +460,331 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
             </span>
           </div>
         )}
+
+        {sidebarMode === 'params' && (
+          <>
+            {/* Quick Search & Filter Bar for 33 Params */}
+            <div className="flex items-center gap-1">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3 h-3 text-[#8C867C] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm tham số..."
+                  className="w-full rounded-md border border-[#DFD9CE] bg-white pl-6 pr-5 py-0.5 text-[10.5px] text-[#1A1917] placeholder:text-[#A39D93] focus:outline-none focus:border-[#254EDB]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#8C867C] hover:text-[#1A1917] cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+              <div className="inline-flex rounded-md bg-[#E9E4DA] p-0.5 shrink-0 text-[9.5px]">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'clip', label: 'Clip' },
+                    { id: 'modified', label: 'Đổi' },
+                  ] as Array<{ id: ParamFilterMode; label: string }>
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setFilterMode(f.id)}
+                    className={`px-1.5 py-0.5 rounded font-medium cursor-pointer ${
+                      filterMode === f.id ? 'bg-white text-[#254EDB] font-semibold shadow-xs' : 'text-[#6D675F]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Slim Group Filter inside Tham số */}
+            <div className="grid grid-cols-3 gap-1 rounded-md bg-[#EDE8DE] p-0.5">
+              {[
+                { id: 'all' as InspectorTab, label: t('param.tabAll') },
+                { id: 'face' as InspectorTab, label: t('param.tabFace') },
+                { id: 'physics' as InspectorTab, label: t('param.tabPhysics') },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`rounded py-0.5 text-[10px] font-medium transition cursor-pointer ${
+                    tab === item.id
+                      ? 'bg-white text-[#1A1917] shadow-xs font-semibold'
+                      : 'text-[#6D675F] hover:text-[#1A1917]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
+        {sidebarMode === 'tools' && (onMirrorPose || onCopyPose || onPastePose) && (
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              onClick={onMirrorPose}
+              disabled={!onMirrorPose}
+              title="Lật đối xứng pose trái ↔ phải"
+              className="inline-flex items-center justify-center gap-1 rounded-md border border-[#DFD9CE] bg-white hover:border-[#254EDB]/50 hover:text-[#254EDB] disabled:opacity-45 disabled:pointer-events-none px-1.5 py-1 text-[10px] font-medium text-[#4C4843] transition cursor-pointer"
+            >
+              <FlipHorizontal2 className="w-3 h-3 shrink-0" />
+              <span className="truncate">Đối xứng</span>
+            </button>
+            <button
+              type="button"
+              onClick={onCopyPose}
+              disabled={!onCopyPose}
+              title="Sao chép toàn bộ tham số pose hiện tại"
+              className="inline-flex items-center justify-center gap-1 rounded-md border border-[#DFD9CE] bg-white hover:border-[#254EDB]/50 hover:text-[#254EDB] disabled:opacity-45 disabled:pointer-events-none px-1.5 py-1 text-[10px] font-medium text-[#4C4843] transition cursor-pointer"
+            >
+              <Copy className="w-3 h-3 shrink-0" />
+              <span className="truncate">Copy</span>
+            </button>
+            <button
+              type="button"
+              onClick={onPastePose}
+              disabled={!onPastePose}
+              title="Dán pose đã sao chép"
+              className="inline-flex items-center justify-center gap-1 rounded-md border border-[#DFD9CE] bg-white hover:border-[#254EDB]/50 hover:text-[#254EDB] disabled:opacity-45 disabled:pointer-events-none px-1.5 py-1 text-[10px] font-medium text-[#4C4843] transition cursor-pointer"
+            >
+              <ClipboardPaste className="w-3 h-3 shrink-0" />
+              <span className="truncate">Paste</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Scrollable Accordion Parameter Cards */}
+      {/* Scrollable Body: Tab Tham số (Sliders) OR Tab Công cụ (XY Pad + Biểu cảm + Smart Links) */}
       <div className="flex-1 overflow-y-auto atelier-scroll p-2.5 space-y-2">
-        {showFace && (
+        {sidebarMode === 'tools' && (
+          <>
+            <SectionCard
+              id="xyPad"
+              title="Joystick 2D (XY Pad)"
+              colorClass="text-[#254EDB]"
+              icon={<Crosshair className="w-3 h-3" />}
+              open={sections.xyPad !== false}
+              onToggle={() => toggleSec('xyPad')}
+            >
+              <XYJoystickPad
+                params={params}
+                onParamChange={onParamChange}
+                showCameraMode={showCameraSection}
+              />
+            </SectionCard>
+
+            {(onApplyCustomExpression || onSaveCustomExpression) && (
+              <SectionCard
+                id="expressions"
+                title="Biểu cảm (1–9)"
+                colorClass="text-[#254EDB]"
+                icon={<Bookmark className="w-3 h-3" />}
+                rightBadge={
+                  <span className="font-mono-num text-[9.5px] text-[#7D776E] bg-[#F2EFE8] border border-[#E5E0D6] rounded px-1.5 py-0.5">
+                    {customExpressions?.length ?? 0}/9
+                  </span>
+                }
+                open={sections.expressions !== false}
+                onToggle={() => toggleSec('expressions')}
+              >
+                <div className="grid grid-cols-9 gap-1">
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => {
+                    const slot = customExpressions?.find((s) => s.slot === n);
+                    if (slot) {
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={(e) => {
+                            if (e.shiftKey) {
+                              onSaveCustomExpression?.(n);
+                            } else {
+                              onApplyCustomExpression?.(n);
+                            }
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            onClearCustomExpression?.(n);
+                          }}
+                          title={`${slot.name} — Click: áp · Shift+Click: lưu đè · Chuột phải: xóa`}
+                          className="h-7 rounded-md border border-[#254EDB] bg-[#EEF3FF] text-[#254EDB] hover:bg-[#E1EAFF] text-[11px] font-mono-num font-semibold transition cursor-pointer"
+                        >
+                          {n}
+                        </button>
+                      );
+                    }
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => onSaveCustomExpression?.(n)}
+                        title={`Ô trống ${n} — Click để lưu biểu cảm hiện tại (phím ${n})`}
+                        className="h-7 rounded-md border border-dashed border-[#D5CFC3] bg-[#FAF8F4] text-[#8C867C] hover:border-[#254EDB]/60 hover:text-[#254EDB] text-[11px] font-mono-num font-medium transition cursor-pointer"
+                      >
+                        {n}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-[9.5px] text-[#8C867C] leading-tight">
+                  Click: áp/lưu · Shift+Click: lưu đè · Chuột phải: xóa
+                </p>
+              </SectionCard>
+            )}
+
+            {smartLinks && onChangeSmartLinks && (
+              <SectionCard
+                id="smartLinks"
+                title="Smart Links"
+                colorClass="text-[#0D9488]"
+                icon={<Link2 className="w-3 h-3" />}
+                rightBadge={
+                  <span className="font-mono-num text-[9.5px] text-[#254EDB] bg-[#EEF3FF] border border-[#254EDB]/20 rounded px-1.5 py-0.5">
+                    {smartLinks.filter((r) => r.enabled).length} bật
+                  </span>
+                }
+                open={sections.smartLinks !== false}
+                onToggle={() => toggleSec('smartLinks')}
+              >
+                <div className="space-y-1.5">
+                  {smartLinks.length === 0 && (
+                    <p className="text-[10px] text-[#8C867C] italic py-0.5">
+                      Chưa có liên kết tham số nào.
+                    </p>
+                  )}
+                  {smartLinks.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="flex items-center gap-1.5 rounded-md border border-[#ECE7DE] bg-[#FAF8F4] px-1.5 py-1"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        onChange={(e) => {
+                          const next = smartLinks.map((r) =>
+                            r.id === rule.id ? { ...r, enabled: e.target.checked } : r
+                          );
+                          onChangeSmartLinks(next);
+                        }}
+                        className="accent-[#254EDB] cursor-pointer shrink-0"
+                      />
+                      <span
+                        title={rule.name}
+                        className="flex-1 min-w-0 text-[10px] font-medium text-[#2A2825] truncate"
+                      >
+                        {PARAM_META[rule.source]?.short ?? rule.source} →{' '}
+                        {PARAM_META[rule.target]?.short ?? rule.target}
+                      </span>
+                      <input
+                        type="number"
+                        min={-2}
+                        max={2}
+                        step={0.05}
+                        value={Number(rule.ratio.toFixed(2))}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (Number.isNaN(parsed)) return;
+                          const clamped = Math.max(-2, Math.min(2, parsed));
+                          const next = smartLinks.map((r) =>
+                            r.id === rule.id ? { ...r, ratio: clamped } : r
+                          );
+                          onChangeSmartLinks(next);
+                        }}
+                        className="font-mono-num text-[10px] text-[#1A1917] bg-white border border-[#DFD9CE] focus:border-[#254EDB] rounded px-1 py-0.5 w-[46px] text-right focus:outline-none shrink-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeSmartLinks(smartLinks.filter((r) => r.id !== rule.id))
+                        }
+                        title="Xóa liên kết"
+                        className="text-[#9B958B] hover:text-[#DC2626] px-1 text-[12px] leading-none font-semibold cursor-pointer shrink-0"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+
+                  <div className="pt-1 border-t border-[#F1EDE5] space-y-1">
+                    <div className="text-[9.5px] font-semibold text-[#7D776E]">+ Thêm liên kết</div>
+                    <div className="flex items-center gap-1">
+                      <select
+                        value={newLinkSource}
+                        onChange={(e) => setNewLinkSource(e.target.value as keyof RigParams)}
+                        className="flex-1 min-w-0 rounded border border-[#DFD9CE] bg-white px-1 py-0.5 text-[10px] text-[#1A1917] focus:outline-none focus:border-[#254EDB]"
+                      >
+                        {(Object.keys(PARAM_META) as Array<keyof RigParams>).map((k) => (
+                          <option key={k} value={k}>
+                            {PARAM_META[k].short}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-[10px] text-[#8C867C] shrink-0">→</span>
+                      <select
+                        value={newLinkTarget}
+                        onChange={(e) => setNewLinkTarget(e.target.value as keyof RigParams)}
+                        className="flex-1 min-w-0 rounded border border-[#DFD9CE] bg-white px-1 py-0.5 text-[10px] text-[#1A1917] focus:outline-none focus:border-[#254EDB]"
+                      >
+                        {(Object.keys(PARAM_META) as Array<keyof RigParams>).map((k) => (
+                          <option key={k} value={k}>
+                            {PARAM_META[k].short}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min={-2}
+                        max={2}
+                        step={0.05}
+                        value={newLinkRatio}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (!Number.isNaN(parsed)) {
+                            setNewLinkRatio(Math.max(-2, Math.min(2, parsed)));
+                          }
+                        }}
+                        className="font-mono-num text-[10px] text-[#1A1917] bg-white border border-[#DFD9CE] focus:border-[#254EDB] rounded px-1 py-0.5 w-[44px] text-right focus:outline-none shrink-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const srcMeta = PARAM_META[newLinkSource];
+                          const dstMeta = PARAM_META[newLinkTarget];
+                          const nextRule: SmartLinkRule = {
+                            id: 'link_' + Date.now(),
+                            name: `${srcMeta.short} → ${dstMeta.short}`,
+                            enabled: true,
+                            source: newLinkSource,
+                            target: newLinkTarget,
+                            ratio: newLinkRatio,
+                          };
+                          onChangeSmartLinks([...smartLinks, nextRule]);
+                        }}
+                        title="Thêm liên kết mới"
+                        className="inline-flex items-center justify-center rounded border border-[#254EDB] bg-[#254EDB] text-white hover:bg-[#1E40B8] w-6 h-[22px] text-[12px] font-semibold transition cursor-pointer shrink-0"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </SectionCard>
+            )}
+          </>
+        )}
+        {sidebarMode === 'params' && showFace && (
           <>
             <SectionCard
               id="head"
@@ -710,7 +1034,7 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
           </>
         )}
 
-        {showPhysics && (
+        {sidebarMode === 'params' && showPhysics && (
           <>
             <SectionCard
               id="hip"
@@ -849,7 +1173,7 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
           </>
         )}
 
-        {showCameraSection && (
+        {sidebarMode === 'params' && showCameraSection && (
           <SectionCard
             id="camera"
             title="Camera Track"

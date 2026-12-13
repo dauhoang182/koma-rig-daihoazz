@@ -15,8 +15,10 @@ import {
   Trash2,
   Bookmark,
   Zap,
+  FlipHorizontal2,
+  KeyRound,
 } from 'lucide-react';
-import type { CustomRigPin, StageBackground, ViewerSettings } from '../types/rig';
+import type { CustomRigPin, RigPart, StageBackground, ViewerSettings } from '../types/rig';
 import {
   type SavedTimelineMacro,
   type TimelineClip,
@@ -45,6 +47,9 @@ interface TimelineSidebarProps {
   selectedPinId: string | null;
   showSafeFrame?: boolean;
   onToggleSafeFrame?: () => void;
+  parts?: RigPart[];
+  onMirrorDuplicatePin?: (pinId: string) => void;
+  onKeyPinToTimeline?: (pin: CustomRigPin) => void;
   macros: SavedTimelineMacro[];
   onChangeSnap: (snap: number) => void;
   onToggleAutoCreateClip: () => void;
@@ -93,6 +98,9 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
   selectedPinId,
   showSafeFrame = false,
   onToggleSafeFrame,
+  parts,
+  onMirrorDuplicatePin,
+  onKeyPinToTimeline,
   macros,
   onChangeSnap,
   onToggleAutoCreateClip,
@@ -111,6 +119,7 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
   renderPartsRail,
 }) => {
   const [leftTab, setLeftTab] = useState<'anim' | 'pins' | 'parts'>('anim');
+  const [showPinPartsPicker, setShowPinPartsPicker] = useState(false);
   const selectedPin = customPins.find((p) => p.id === selectedPinId) || null;
 
   return (
@@ -202,6 +211,20 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
                   >
                     <span className="truncate">{pin.name}</span>
                     <div className="flex items-center gap-1 shrink-0">
+                      {onMirrorDuplicatePin && (
+                        <Tip text="Nhân bản Pin đối xứng Trái ↔ Phải">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onMirrorDuplicatePin(pin.id);
+                            }}
+                            className="p-0.5 text-[#7D776E] hover:text-[#254EDB] cursor-pointer"
+                          >
+                            <FlipHorizontal2 className="w-3 h-3" />
+                          </button>
+                        </Tip>
+                      )}
                       <Tip text="Đặt lại biến dạng Pin về 0">
                         <button
                           type="button"
@@ -239,20 +262,88 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
                 onChange={(e) => onUpdateRigPin(selectedPin.id, { name: e.target.value })}
                 className="w-full rounded border border-[#DFD9CE] px-2 py-1 text-[11px] font-semibold focus:outline-none focus:border-[#254EDB]"
               />
-              <div className="flex items-center justify-between gap-1.5 text-[10px] bg-[#F7F4EE] rounded px-2 py-1">
-                <span className="text-[#5C5750] truncate">
-                  {selectedPin.partIds.length > 0
-                    ? `Gắn riêng (${selectedPin.partIds.length} lớp)`
-                    : 'Áp dụng: Tất cả bộ phận'}
-                </span>
-                {selectedPin.partIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onUpdateRigPin(selectedPin.id, { partIds: [] })}
-                    className="shrink-0 text-[#254EDB] hover:underline font-medium cursor-pointer"
-                  >
-                    Mở tất cả
-                  </button>
+              {(onMirrorDuplicatePin || onKeyPinToTimeline) && (
+                <div className="flex items-center gap-1.5">
+                  {onMirrorDuplicatePin && (
+                    <button
+                      type="button"
+                      onClick={() => onMirrorDuplicatePin(selectedPin.id)}
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-[#DFD9CE] bg-[#FAF8F4] hover:border-[#254EDB]/40 hover:text-[#254EDB] px-2 py-1 text-[10.5px] font-medium text-[#2A2825] transition cursor-pointer"
+                    >
+                      <FlipHorizontal2 className="w-3 h-3" />
+                      <span>Đối xứng L↔R</span>
+                    </button>
+                  )}
+                  {onKeyPinToTimeline && (
+                    <button
+                      type="button"
+                      onClick={() => onKeyPinToTimeline(selectedPin)}
+                      title="Chèn clip diễn hoạt Pin này tại vị trí playhead hiện tại"
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-[#7C3AED]/35 bg-[#F5F3FF] hover:bg-[#EDE9FE] px-2 py-1 text-[10.5px] font-semibold text-[#6D28D9] transition cursor-pointer"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>+ Key Pin</span>
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="rounded bg-[#F7F4EE] px-2 py-1 space-y-1.5 text-[10px]">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[#5C5750] truncate">
+                    {selectedPin.partIds.length > 0
+                      ? `Gắn riêng (${selectedPin.partIds.length} lớp)`
+                      : 'Áp dụng: Tất cả bộ phận'}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {selectedPin.partIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateRigPin(selectedPin.id, { partIds: [] })}
+                        className="text-[#254EDB] hover:underline font-medium cursor-pointer"
+                      >
+                        Mở tất cả
+                      </button>
+                    )}
+                    {parts && parts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPinPartsPicker((v) => !v)}
+                        className={`rounded border px-1.5 py-0.5 font-medium transition cursor-pointer ${
+                          showPinPartsPicker
+                            ? 'border-[#254EDB]/40 bg-[#EEF2FD] text-[#254EDB]'
+                            : 'border-[#DFD9CE] bg-white text-[#5C5750] hover:text-[#254EDB]'
+                        }`}
+                      >
+                        Chọn lớp
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {showPinPartsPicker && parts && parts.length > 0 && (
+                  <div className="max-h-28 overflow-y-auto atelier-scroll space-y-0.5 pt-1 border-t border-[#E5E0D6]">
+                    {parts.map((part) => {
+                      const checked = selectedPin.partIds.includes(part.id);
+                      return (
+                        <label
+                          key={part.id}
+                          className="flex items-center gap-1.5 px-1 py-0.5 rounded hover:bg-white/80 cursor-pointer text-[10.5px] text-[#2A2825]"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              const nextIds = checked
+                                ? selectedPin.partIds.filter((id) => id !== part.id)
+                                : [...selectedPin.partIds, part.id];
+                              onUpdateRigPin(selectedPin.id, { partIds: nextIds });
+                            }}
+                            className="accent-[#254EDB] rounded cursor-pointer"
+                          />
+                          <span className="truncate">{part.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
               {[

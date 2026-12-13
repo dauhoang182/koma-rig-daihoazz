@@ -15,6 +15,8 @@ const VALID_ROLES = new Set<PartRole>([
   'twin_tail_l',
   'twin_tail_r',
   'body',
+  'arm_l',
+  'arm_r',
   'skirt_front',
   'head_base',
   'eye_l',
@@ -26,6 +28,8 @@ const VALID_ROLES = new Set<PartRole>([
   'mouth',
   'mouth_open',
   'front_hair',
+  'sidelock_l',
+  'sidelock_r',
   'accessory',
   'custom',
 ]);
@@ -93,12 +97,16 @@ async function writeModelToZipFolder(folder: JSZip, model: AvatarModel): Promise
       bounds: part.bounds,
       followHead: part.followHead,
       physicsWeight: part.physicsWeight,
+      ...(part.physicsGroup ? { physicsGroup: part.physicsGroup } : {}),
+      ...(part.anchorSide ? { anchorSide: part.anchorSide } : {}),
       meshCols: part.meshCols,
       meshRows: part.meshRows,
       opacity: part.opacity,
       ...(part.tint && part.tint !== '#ffffff' ? { tint: part.tint } : {}),
       visible: part.visible,
       source: part.source,
+      ...(part.variantGroup ? { variantGroup: part.variantGroup } : {}),
+      ...(part.sourceLayerKey ? { sourceLayerKey: part.sourceLayerKey } : {}),
       ...(part.promptHint ? { promptHint: part.promptHint } : {}),
     });
   }
@@ -245,7 +253,13 @@ function normalizeRole(raw: unknown): PartRole {
 }
 
 function normalizeSource(raw: unknown): RigPart['source'] {
-  if (raw === 'nano-banana-3' || raw === 'local-smart' || raw === 'preset') {
+  if (
+    raw === 'nano-banana-3' ||
+    raw === 'local-smart' ||
+    raw === 'preset' ||
+    raw === 'psd' ||
+    raw === 'png-folder'
+  ) {
     return raw;
   }
   return 'local-smart';
@@ -348,7 +362,15 @@ async function parseSingleModelFromZip(
       meshRows: Math.max(4, Math.min(28, Math.round(asNumber(rawPart?.meshRows, 14)))),
       physicsWeight: asNumber(rawPart?.physicsWeight, 0),
       followHead: asNumber(rawPart?.followHead, 1),
+      ...(typeof rawPart?.physicsGroup === 'string' ? { physicsGroup: rawPart.physicsGroup } : {}),
+      ...(typeof rawPart?.anchorSide === 'string' ? { anchorSide: rawPart.anchorSide } : {}),
       source: normalizeSource(rawPart?.source),
+      ...(typeof rawPart?.variantGroup === 'string' && rawPart.variantGroup.trim()
+        ? { variantGroup: rawPart.variantGroup.trim() }
+        : {}),
+      ...(typeof rawPart?.sourceLayerKey === 'string' && rawPart.sourceLayerKey.trim()
+        ? { sourceLayerKey: rawPart.sourceLayerKey.trim() }
+        : {}),
       promptHint: typeof rawPart?.promptHint === 'string' ? rawPart.promptHint : undefined,
     });
   }
@@ -381,6 +403,9 @@ async function parseSingleModelFromZip(
     height: Math.max(64, Math.round(asNumber(rigJson?.height, 1024))),
     parts,
     landmarks: normalizeLandmarks(rigJson?.landmarks),
+    ...(Array.isArray(rigJson?.customPins) && rigJson.customPins.length > 0
+      ? { customPins: rigJson.customPins }
+      : {}),
     createdWith: normalizeSource(rigJson?.createdWith),
     createdAt: normalizeCreatedAt(rigJson?.createdAt),
     modelNote: typeof rigJson?.modelNote === 'string' ? rigJson.modelNote : '从 KomaRig 资产包导入',
@@ -424,7 +449,15 @@ function parseSingleModelFromJson(rawText: string, fallbackName: string): Avatar
       meshRows: Math.max(4, Math.min(28, Math.round(asNumber(rawPart?.meshRows, 14)))),
       physicsWeight: asNumber(rawPart?.physicsWeight, 0),
       followHead: asNumber(rawPart?.followHead, 1),
+      ...(typeof rawPart?.physicsGroup === 'string' ? { physicsGroup: rawPart.physicsGroup } : {}),
+      ...(typeof rawPart?.anchorSide === 'string' ? { anchorSide: rawPart.anchorSide } : {}),
       source: normalizeSource(rawPart?.source),
+      ...(typeof rawPart?.variantGroup === 'string' && rawPart.variantGroup.trim()
+        ? { variantGroup: rawPart.variantGroup.trim() }
+        : {}),
+      ...(typeof rawPart?.sourceLayerKey === 'string' && rawPart.sourceLayerKey.trim()
+        ? { sourceLayerKey: rawPart.sourceLayerKey.trim() }
+        : {}),
       promptHint: typeof rawPart?.promptHint === 'string' ? rawPart.promptHint : undefined,
     }));
 
@@ -446,6 +479,9 @@ function parseSingleModelFromJson(rawText: string, fallbackName: string): Avatar
     height: Math.max(64, Math.round(asNumber(rigJson?.height, 1024))),
     parts,
     landmarks: normalizeLandmarks(rigJson?.landmarks),
+    ...(Array.isArray(rigJson?.customPins) && rigJson.customPins.length > 0
+      ? { customPins: rigJson.customPins }
+      : {}),
     createdWith: normalizeSource(rigJson?.createdWith),
     createdAt: normalizeCreatedAt(rigJson?.createdAt),
     modelNote: typeof rigJson?.modelNote === 'string' ? rigJson.modelNote : '从 JSON 模型导入',
