@@ -70,7 +70,6 @@ import { TimelineSidebar } from './components/TimelineSidebar';
 import {
   type SavedTimelineMacro,
   type TimelineClip,
-  type TimelineProject,
   PARAM_META,
   createBlinkClip,
   createDefaultTimeline,
@@ -79,7 +78,6 @@ import {
   createHeadSwayClip,
   createHipSwayClips,
   createNodClip,
-  createPinClip,
   createPopClip,
   createWindGustClip,
   createWinkClip,
@@ -112,39 +110,12 @@ import {
   exportHistoryBackupZip,
   importRigFromFile,
 } from './utils/rigArchive';
-import {
-  importPsdFile,
-  importPngFolderHandle,
-  importPngFileList,
-  measureCanvasAlphaBounds,
-  pickPsdFileWithHandle,
-  pickPngDirectoryWithHandle,
-  supportsLiveFilePicker,
-  supportsLiveDirectoryPicker,
-} from './utils/psdImporter';
-import {
-  LiveSourceWatcher,
-  mergeHotReloadModel,
-  type LiveLinkStatus,
-  type LiveSourceTarget,
-} from './utils/liveSourceWatcher';
-import {
-  type CustomExpressionSlot,
-  extractModifiedParams,
-  loadCustomExpressions,
-  mirrorCustomPin,
-  mirrorRigParams,
-  parsePoseClipboard,
-  parseTimelineClipboard,
-  saveCustomExpressions,
-  serializePoseClipboard,
-  serializeTimelineClipboard,
-} from './utils/poseAndExpressionUtils';
-import {
-  type SmartLinkRule,
-  loadSmartLinks,
-  saveSmartLinks,
-} from './utils/smartLinks';
+import { importPsdFile } from './utils/psdImporter';
+import { saveCustomExpressions } from './utils/poseAndExpressionUtils';
+import { saveSmartLinks } from './utils/smartLinks';
+import { useTimelineUndoHistory } from './hooks/useTimelineUndoHistory';
+import { useRigPinsAndPoses } from './hooks/useRigPinsAndPoses';
+import { useLiveSourceReload } from './hooks/useLiveSourceReload';
 import {
   exportKomaProjectZip,
   importKomaProjectZip,
@@ -281,7 +252,16 @@ export default function App() {
 
   // Dedicated Timeline Workspace Tab & 60fps Ref-driven Playback
   const [workspaceTab, setWorkspaceTab] = useState<'studio' | 'timeline'>('studio');
-  const [timelineProject, setTimelineProject] = useState<TimelineProject>(() => createDefaultTimeline());
+  const {
+    timelineProject,
+    timelineProjectRef,
+    undoRedoState,
+    pushTimelineUndoSnapshot,
+    updateTimelineProject,
+    handleTimelineUndo,
+    handleTimelineRedo,
+    resetTimelineProject,
+  } = useTimelineUndoHistory();
   const [timelineTime, setTimelineTime] = useState<number>(0);
   const [timelinePlaying, setTimelinePlaying] = useState<boolean>(false);
   const [timelineLoop, setTimelineLoop] = useState<boolean>(true);
@@ -356,24 +336,11 @@ export default function App() {
   });
   const [isTimelineExpanded, setIsTimelineExpanded] = useState<boolean>(false);
 
-  const [undoRedoState, setUndoRedoState] = useState<{ canUndo: boolean; canRedo: boolean }>({
-    canUndo: false,
-    canRedo: false,
-  });
-
-  const undoStackRef = useRef<TimelineProject[]>([]);
-  const redoStackRef = useRef<TimelineProject[]>([]);
-  const lastUndoPushRef = useRef<number>(0);
-
   const timelineParamsRef = useRef<RigParams | null>({ ...DEFAULT_RIG_PARAMS });
   const timelineVisibilityRef = useRef<Record<string, boolean> | null>(null);
   const timelinePinsRef = useRef<CustomRigPin[] | undefined>(undefined);
   const timelinePinsPoolRef = useRef<CustomRigPin[]>([]);
   const loadedAudioFileRef = useRef<File | null>(null);
-  const [customExpressions, setCustomExpressions] = useState<CustomExpressionSlot[]>(() =>
-    loadCustomExpressions()
-  );
-  const [smartLinks, setSmartLinks] = useState<SmartLinkRule[]>(() => loadSmartLinks());
   const [seamlessLoopExport, setSeamlessLoopExport] = useState<boolean>(true);
   const [isExportingProject, setIsExportingProject] = useState<boolean>(false);
   const audioPlayerRef = useRef<TimelineAudioPlayer>(new TimelineAudioPlayer());
@@ -391,8 +358,6 @@ export default function App() {
   const timelineHeightPxRef = useRef<number>(timelineHeightPx);
   timelineHeightPxRef.current = timelineHeightPx;
   const timelineTimeRef = useRef<number>(0);
-  const timelineProjectRef = useRef<TimelineProject>(timelineProject);
-  timelineProjectRef.current = timelineProject;
   const selectedTrackIdRef = useRef<string>(selectedTrackId);
   selectedTrackIdRef.current = selectedTrackId;
   const timelineLoopRef = useRef<boolean>(timelineLoop);
@@ -404,66 +369,15 @@ export default function App() {
   const paramsRef = useRef<RigParams>(params);
   paramsRef.current = params;
 
-  const pushTimelineUndoSnapshot = useCallback(() => {
-    undoStackRef.current = [...undoStackRef.current.slice(-39), timelineProjectRef.current];
-    redoStackRef.current = [];
-    lastUndoPushRef.current = performance.now();
-    setUndoRedoState({ canUndo: true, canRedo: false });
-  }, []);
-
-  const updateTimelineProject = useCallback(
-    (updater: (prev: TimelineProject) => TimelineProject, opts?: { recordHistory?: boolean }) => {
-      const recordHistory = opts?.recordHistory !== false;
-      setTimelineProject((prev) => {
-        const next = updater(prev);
-        if (next === prev) return prev;
-        if (recordHistory) {
-          const now = performance.now();
-          if (now - lastUndoPushRef.current > 350) {
-            undoStackRef.current = [...undoStackRef.current.slice(-39), prev];
-            redoStackRef.current = [];
-            lastUndoPushRef.current = now;
-            setUndoRedoState({ canUndo: true, canRedo: false });
-          }
-        }
-        return next;
-      });
-    },
-    []
-  );
-
-  const handleTimelineUndo = useCallback(() => {
-    const stack = undoStackRef.current;
-    if (stack.length === 0) return;
-    const prev = stack[stack.length - 1];
-    undoStackRef.current = stack.slice(0, -1);
-    redoStackRef.current = [...redoStackRef.current.slice(-39), timelineProjectRef.current];
-    setTimelineProject(prev);
-    setUndoRedoState({ canUndo: undoStackRef.current.length > 0, canRedo: true });
-  }, []);
-
-  const handleTimelineRedo = useCallback(() => {
-    const stack = redoStackRef.current;
-    if (stack.length === 0) return;
-    const next = stack[stack.length - 1];
-    redoStackRef.current = stack.slice(0, -1);
-    undoStackRef.current = [...undoStackRef.current.slice(-39), timelineProjectRef.current];
-    setTimelineProject(next);
-    setUndoRedoState({ canUndo: true, canRedo: redoStackRef.current.length > 0 });
-  }, []);
-
   // Load saved timeline whenever active model changes
   useEffect(() => {
     const saved = loadSavedTimeline(model.id);
-    setTimelineProject(saved ?? createDefaultTimeline());
-    undoStackRef.current = [];
-    redoStackRef.current = [];
-    setUndoRedoState({ canUndo: false, canRedo: false });
+    resetTimelineProject(saved ?? createDefaultTimeline());
     setSelectedClipId(null);
     setTimelinePlaying(false);
     timelineTimeRef.current = 0;
     setTimelineTime(0);
-  }, [model.id]);
+  }, [model.id, resetTimelineProject]);
 
   // Persist timeline edits to localStorage (debounced lightly)
   useEffect(() => {
@@ -584,15 +498,12 @@ export default function App() {
     }
   }, []);
   const [isImporting, setIsImporting] = useState(false);
-  const [liveLinkStatus, setLiveLinkStatus] = useState<LiveLinkStatus | null>(null);
   const [isStageDragOver, setIsStageDragOver] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const importInputRef = useRef<HTMLInputElement>(null);
   const psdInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
-  const liveWatcherRef = useRef<LiveSourceWatcher | null>(null);
-  const liveLinkedModelIdRef = useRef<string | null>(null);
   const modelRef = useRef<AvatarModel>(model);
   modelRef.current = model;
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -668,6 +579,87 @@ export default function App() {
       }, 450);
     },
     [refreshHistoryLists]
+  );
+
+  const {
+    customExpressions,
+    setCustomExpressions,
+    smartLinks,
+    setSmartLinks,
+    handleChangeSmartLinks,
+    handlePlaceRigPin,
+    handleUpdateRigPin,
+    handleDeleteRigPin,
+    handleMirrorDuplicatePin,
+    handleKeyPinToTimeline,
+    handleSaveCustomExpression,
+    handleApplyCustomExpression,
+    handleClearCustomExpression,
+    handleMirrorPose,
+    handleCopyPose,
+    handlePastePose,
+    handleCopyTimeline,
+    handlePasteTimeline,
+  } = useRigPinsAndPoses({
+    modelRef,
+    paramsRef,
+    timelineProjectRef,
+    timelineTimeRef,
+    selectedTrackIdRef,
+    setModel,
+    setParams,
+    setActiveExpression,
+    setSelectedPinId,
+    setPlacingRigPin,
+    setShowRigPins,
+    setSelectedClipId,
+    updateTimelineProject,
+    schedulePersistModelEdit,
+    showToast,
+    creatorOpen,
+    settingsOpen,
+    historyOpen,
+  });
+
+  const applyModelCore = useCallback((nextModel: AvatarModel) => {
+    setModel(nextModel);
+    setActiveExpression('normal');
+    setActiveMotion(null);
+    setParams({ ...DEFAULT_RIG_PARAMS });
+    setResetCameraTrigger((n) => n + 1);
+    setActiveModelId(nextModel.id);
+  }, []);
+
+  const {
+    liveLinkStatus,
+    disconnectLiveLink,
+    disconnectIfModelChanged,
+    handleLiveReloadNow,
+    handleToggleLiveWatch,
+    handleImportPsdLive,
+    handleImportFolderLive,
+    handleImportFolderFiles,
+    handleReplacePartImage,
+  } = useLiveSourceReload({
+    modelRef,
+    psdInputRef,
+    folderInputRef,
+    isImporting,
+    setIsImporting,
+    setModel,
+    applyModelCore,
+    refreshHistoryLists,
+    setHistoryOpen,
+    schedulePersistModelEdit,
+    showToast,
+  });
+
+  const applyModelToStage = useCallback(
+    (nextModel: AvatarModel) => {
+      disconnectIfModelChanged(nextModel.id);
+      applyModelCore(nextModel);
+    },
+    [applyModelCore, disconnectIfModelChanged]
   );
 
   const refreshHealth = useCallback(async () => {
@@ -1356,347 +1348,6 @@ export default function App() {
     showToast(`Đã tự rải ${popClips.length} clip Pop! theo sóng âm`);
   }, [audioTrack, showToast, timelineProject.durationSec, updateTimelineProject]);
 
-  // Custom Rig Pins CRUD (with pixel-accurate auto-binding to clicked part!)
-  const handlePlaceRigPin = useCallback(
-    (x: number, y: number, hitPart?: { id: string; name: string } | null) => {
-      const newPin: CustomRigPin = {
-        id: uid('pin'),
-        name: hitPart ? `${hitPart.name} Pin` : `Pin ${(model.customPins?.length || 0) + 1}`,
-        x,
-        y,
-        radius: 0.14,
-        partIds: hitPart ? [hitPart.id] : [],
-        dx: 0,
-        dy: 0,
-        rotDeg: 0,
-        spring: 0,
-      };
-      setModel((m) => {
-        const next: AvatarModel = { ...m, customPins: [...(m.customPins || []), newPin] };
-        schedulePersistModelEdit(next);
-        return next;
-      });
-      setPlacingRigPin(false);
-      setShowRigPins(true);
-      setSelectedPinId(newPin.id);
-      if (hitPart) {
-        showToast(`Đã tự gắn Pin vào lớp "${hitPart.name}"`);
-      }
-    },
-    [model.customPins?.length, schedulePersistModelEdit, showToast]
-  );
-
-  const handleUpdateRigPin = useCallback((pinId: string, patch: Partial<CustomRigPin>) => {
-    setModel((m) => {
-      const next: AvatarModel = {
-        ...m,
-        customPins: (m.customPins || []).map((p) => (p.id === pinId ? { ...p, ...patch } : p)),
-      };
-      schedulePersistModelEdit(next);
-      return next;
-    });
-  }, [schedulePersistModelEdit]);
-
-  const handleDeleteRigPin = useCallback((pinId: string) => {
-    setModel((m) => {
-      const next: AvatarModel = {
-        ...m,
-        customPins: (m.customPins || []).filter((p) => p.id !== pinId),
-      };
-      schedulePersistModelEdit(next);
-      return next;
-    });
-    if (selectedPinId === pinId) setSelectedPinId(null);
-  }, [schedulePersistModelEdit, selectedPinId]);
-
-  const handleMirrorDuplicatePin = useCallback(
-    (pinId: string) => {
-      const curr = modelRef.current;
-      const src = (curr.customPins || []).find((p) => p.id === pinId);
-      if (!src) return;
-      const mirrored = mirrorCustomPin(src, curr.parts, curr.customPins || []);
-      setModel((m) => {
-        const next: AvatarModel = {
-          ...m,
-          customPins: [...(m.customPins || []), mirrored],
-        };
-        schedulePersistModelEdit(next);
-        return next;
-      });
-      setSelectedPinId(mirrored.id);
-      setShowRigPins(true);
-      showToast(`Đã nhân bản đối xứng Pin "${mirrored.name}"`);
-    },
-    [schedulePersistModelEdit, showToast]
-  );
-
-  const handleKeyPinToTimeline = useCallback(
-    (pin: CustomRigPin) => {
-      const clip = createPinClip(
-        timelineTimeRef.current,
-        pin.id,
-        { dx: pin.dx, dy: pin.dy, rotDeg: pin.rotDeg },
-        pin.name
-      );
-      updateTimelineProject((prev) => {
-        const target =
-          prev.tracks.find((tr) => tr.id === selectedTrackIdRef.current && !tr.locked) ||
-          prev.tracks.find((tr) => !tr.locked) ||
-          prev.tracks[0];
-        if (!target) return prev;
-        return {
-          ...prev,
-          tracks: prev.tracks.map((tr) =>
-            tr.id === target.id ? { ...tr, clips: [...tr.clips, clip] } : tr
-          ),
-        };
-      });
-      setSelectedClipId(clip.id);
-      showToast(`Đã chèn clip diễn hoạt Pin "${pin.name}" @ ${timelineTimeRef.current.toFixed(2)}s`);
-    },
-    [showToast, updateTimelineProject]
-  );
-
-  const handleChangeSmartLinks = useCallback((next: SmartLinkRule[]) => {
-    setSmartLinks(next);
-    saveSmartLinks(next);
-  }, []);
-
-  const handleSaveCustomExpression = useCallback(
-    (slot: number) => {
-      const currModel = modelRef.current;
-      const variantSelections: Record<string, string | null> = {};
-      for (const p of currModel.parts) {
-        if (!p.variantGroup) continue;
-        if (!(p.variantGroup in variantSelections)) {
-          variantSelections[p.variantGroup] = null;
-        }
-        if (p.visible) {
-          variantSelections[p.variantGroup] = p.id;
-        }
-      }
-      const nextSlot: CustomExpressionSlot = {
-        slot,
-        name: `Biểu cảm ${slot}`,
-        params: extractModifiedParams(params),
-        ...(Object.keys(variantSelections).length > 0 ? { variantSelections } : {}),
-        updatedAt: Date.now(),
-      };
-      setCustomExpressions((prev) => {
-        const updated = [...prev.filter((s) => s.slot !== slot), nextSlot].sort(
-          (a, b) => a.slot - b.slot
-        );
-        saveCustomExpressions(updated);
-        return updated;
-      });
-      showToast(`Đã lưu Biểu cảm #${slot} (bấm phím ${slot} để gọi nhanh)`);
-    },
-    [params, showToast]
-  );
-
-  const handleApplyCustomExpression = useCallback(
-    (slot: number) => {
-      const found = customExpressions.find((s) => s.slot === slot);
-      if (!found) return;
-      setActiveExpression('normal');
-      setParams({ ...DEFAULT_RIG_PARAMS, ...found.params });
-      if (found.variantSelections && Object.keys(found.variantSelections).length > 0) {
-        const vs = found.variantSelections;
-        setModel((m) => {
-          let changed = false;
-          const nextParts = m.parts.map((p) => {
-            if (!p.variantGroup || !(p.variantGroup in vs)) return p;
-            const wantVis = vs[p.variantGroup] !== null && vs[p.variantGroup] === p.id;
-            if (p.visible !== wantVis) changed = true;
-            return { ...p, visible: wantVis };
-          });
-          if (!changed) return m;
-          const next = { ...m, parts: nextParts };
-          schedulePersistModelEdit(next);
-          return next;
-        });
-      }
-      showToast(`Biểu cảm #${slot}: ${found.name}`);
-    },
-    [customExpressions, schedulePersistModelEdit, showToast]
-  );
-
-  const handleClearCustomExpression = useCallback(
-    (slot: number) => {
-      setCustomExpressions((prev) => {
-        const updated = prev.filter((s) => s.slot !== slot);
-        saveCustomExpressions(updated);
-        return updated;
-      });
-      showToast(`Đã xóa ô Biểu cảm #${slot}`);
-    },
-    [showToast]
-  );
-
-  // Global hotkeys 1-9 for Custom Expressions
-  useEffect(() => {
-    if (creatorOpen || settingsOpen || historyOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (/^[1-9]$/.test(e.key)) {
-        const slotNum = Number(e.key);
-        if (customExpressions.some((s) => s.slot === slotNum)) {
-          e.preventDefault();
-          handleApplyCustomExpression(slotNum);
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [creatorOpen, customExpressions, handleApplyCustomExpression, historyOpen, settingsOpen]);
-
-  const handleMirrorPose = useCallback(() => {
-    setParams((prev) => mirrorRigParams(prev));
-    showToast('Đã lật đối xứng Pose (Trái ↔ Phải)');
-  }, [showToast]);
-
-  const handleCopyPose = useCallback(async () => {
-    try {
-      const variantSelections: Record<string, string | null> = {};
-      for (const p of modelRef.current.parts) {
-        if (!p.variantGroup) continue;
-        if (!(p.variantGroup in variantSelections)) variantSelections[p.variantGroup] = null;
-        if (p.visible) variantSelections[p.variantGroup] = p.id;
-      }
-      const payload = serializePoseClipboard(
-        params,
-        Object.keys(variantSelections).length > 0 ? variantSelections : undefined
-      );
-      await navigator.clipboard.writeText(payload);
-      showToast('Đã copy Pose vào clipboard (có thể dán sang nhân vật khác)');
-    } catch {
-      showToast('Không thể truy cập clipboard để copy Pose.');
-    }
-  }, [params, showToast]);
-
-  const handlePastePose = useCallback(async () => {
-    try {
-      const raw = await navigator.clipboard.readText();
-      const parsed = parsePoseClipboard(raw);
-      if (!parsed) {
-        showToast('Clipboard không chứa dữ liệu Pose KomaRig hợp lệ.');
-        return;
-      }
-      setActiveExpression('normal');
-      setParams({ ...DEFAULT_RIG_PARAMS, ...parsed.params });
-      showToast('Đã dán Pose thành công!');
-    } catch {
-      showToast('Không thể đọc clipboard để dán Pose.');
-    }
-  }, [showToast]);
-
-  const handleCopyTimeline = useCallback(async () => {
-    try {
-      const payload = serializeTimelineClipboard(timelineProjectRef.current);
-      await navigator.clipboard.writeText(payload);
-      showToast('Đã copy toàn bộ Timeline (có thể dán sang nhân vật khác)');
-    } catch {
-      showToast('Không thể truy cập clipboard để copy Timeline.');
-    }
-  }, [showToast]);
-
-  const handlePasteTimeline = useCallback(async () => {
-    try {
-      const raw = await navigator.clipboard.readText();
-      const parsed = parseTimelineClipboard(raw);
-      if (!parsed) {
-        showToast('Clipboard không chứa dữ liệu Timeline KomaRig hợp lệ.');
-        return;
-      }
-      updateTimelineProject(() => parsed);
-      showToast(`Đã dán Timeline (${parsed.tracks.length} track, ${parsed.durationSec}s)`);
-    } catch {
-      showToast('Không thể đọc clipboard để dán Timeline.');
-    }
-  }, [showToast, updateTimelineProject]);
-
-  const handleReplacePartImage = useCallback(
-    async (partId: string, file: File) => {
-      const curr = modelRef.current;
-      const targetPart = curr.parts.find((p) => p.id === partId);
-      if (!targetPart) return;
-      try {
-        const tempUrl = URL.createObjectURL(file);
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = () => reject(new Error('Không thể đọc ảnh PNG này.'));
-          el.src = tempUrl;
-        });
-        URL.revokeObjectURL(tempUrl);
-
-        const targetW = Math.max(64, curr.width || img.naturalWidth || 1024);
-        const targetH = Math.max(64, curr.height || img.naturalHeight || 1024);
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('Canvas 2D không khả dụng.');
-
-        // If exact same dimensions, draw 1:1; otherwise fit centered preserving aspect
-        if (img.naturalWidth === targetW && img.naturalHeight === targetH) {
-          ctx.drawImage(img, 0, 0);
-        } else {
-          const scale = Math.min(targetW / Math.max(1, img.naturalWidth), targetH / Math.max(1, img.naturalHeight));
-          const dw = img.naturalWidth * scale;
-          const dh = img.naturalHeight * scale;
-          ctx.drawImage(img, (targetW - dw) * 0.5, (targetH - dh) * 0.5, dw, dh);
-        }
-
-        const { bounds, hasPixels } = measureCanvasAlphaBounds(canvas);
-        if (!hasPixels) {
-          showToast('Ảnh thả vào hoàn toàn trong suốt, không thể thay lớp.');
-          return;
-        }
-        const blob = await new Promise<Blob>((resolve, reject) => {
-          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
-        });
-        const nextUrl = URL.createObjectURL(blob);
-        const oldUrl = targetPart.imageUrl;
-
-        setModel((m) => {
-          const next: AvatarModel = {
-            ...m,
-            parts: m.parts.map((p) =>
-              p.id === partId ? { ...p, imageUrl: nextUrl, bounds } : p
-            ),
-          };
-          schedulePersistModelEdit(next);
-          return next;
-        });
-
-        if (oldUrl.startsWith('blob:')) {
-          window.setTimeout(() => {
-            try {
-              URL.revokeObjectURL(oldUrl);
-            } catch {
-              // ignore
-            }
-          }, 2000);
-        }
-        showToast(`Đã thay ảnh cho lớp "${targetPart.name}" (giữ nguyên Pins & Timeline)`);
-      } catch (err: any) {
-        showToast(err?.message || 'Không thể thay ảnh cho lớp này.');
-      }
-    },
-    [schedulePersistModelEdit, showToast]
-  );
-
   const handleExportProjectZip = useCallback(async () => {
     if (isExportingProject) return;
     setIsExportingProject(true);
@@ -2210,141 +1861,6 @@ export default function App() {
     ]
   );
 
-  const disconnectLiveLink = useCallback(
-    (silent = false) => {
-      if (liveWatcherRef.current) {
-        liveWatcherRef.current.dispose();
-        liveWatcherRef.current = null;
-      }
-      liveLinkedModelIdRef.current = null;
-      setLiveLinkStatus(null);
-      if (!silent) {
-        showToast('Đã ngắt liên kết Live Hot-Reload');
-      }
-    },
-    [showToast]
-  );
-
-  useEffect(() => {
-    return () => {
-      if (liveWatcherRef.current) {
-        liveWatcherRef.current.dispose();
-        liveWatcherRef.current = null;
-      }
-    };
-  }, []);
-
-  const attachLiveWatcher = useCallback(
-    (modelId: string, target: LiveSourceTarget) => {
-      if (liveWatcherRef.current) {
-        liveWatcherRef.current.dispose();
-        liveWatcherRef.current = null;
-      }
-      liveLinkedModelIdRef.current = modelId;
-      setLiveLinkStatus({
-        active: true,
-        watching: true,
-        kind: target.kind,
-        label: target.label,
-        lastReloadAt: null,
-        reloading: false,
-        error: null,
-      });
-
-      const watcher = new LiveSourceWatcher({
-        target,
-        pollIntervalMs: 1200,
-        debounceMs: 350,
-        onReload: (incomingModel, changedKeys) => {
-          const curr = modelRef.current;
-          if (!curr || curr.id !== liveLinkedModelIdRef.current) {
-            for (const p of incomingModel.parts) {
-              if (p.imageUrl.startsWith('blob:')) {
-                try {
-                  URL.revokeObjectURL(p.imageUrl);
-                } catch {
-                  // ignore
-                }
-              }
-            }
-            if (incomingModel.sourceImageUrl.startsWith('blob:')) {
-              try {
-                URL.revokeObjectURL(incomingModel.sourceImageUrl);
-              } catch {
-                // ignore
-              }
-            }
-            return;
-          }
-
-          const merged = mergeHotReloadModel(curr, incomingModel, changedKeys);
-          setModel(merged.model);
-          schedulePersistModelEdit(merged.model);
-
-          if (merged.revokedUrls.length > 0) {
-            const toRevoke = [...merged.revokedUrls];
-            window.setTimeout(() => {
-              for (const url of toRevoke) {
-                try {
-                  URL.revokeObjectURL(url);
-                } catch {
-                  // ignore
-                }
-              }
-            }, 2000);
-          }
-
-          const summaryParts: string[] = [];
-          if (merged.updatedCount > 0) summaryParts.push(`cập nhật ${merged.updatedCount} lớp`);
-          if (merged.addedCount > 0) summaryParts.push(`thêm ${merged.addedCount} lớp`);
-          if (merged.removedCount > 0) summaryParts.push(`xóa ${merged.removedCount} lớp`);
-          const detail = summaryParts.length > 0 ? summaryParts.join(', ') : 'đã đồng bộ lại';
-          showToast(`⚡ Live Reload: ${detail} (giữ nguyên Pins & Timeline)`);
-        },
-        onStatusChange: (patch) => {
-          setLiveLinkStatus((prev) => (prev ? { ...prev, ...patch } : prev));
-        },
-        onError: (err) => {
-          showToast(`Live Reload lỗi: ${err.message}`);
-        },
-      });
-      liveWatcherRef.current = watcher;
-      watcher.start();
-    },
-    [schedulePersistModelEdit, showToast]
-  );
-
-  const handleLiveReloadNow = useCallback(() => {
-    void liveWatcherRef.current?.reloadNow();
-  }, []);
-
-  const handleToggleLiveWatch = useCallback(() => {
-    const w = liveWatcherRef.current;
-    if (!w) return;
-    if (w.isWatching()) {
-      w.pause();
-    } else {
-      w.resume();
-    }
-  }, []);
-
-  const applyModelToStage = useCallback((nextModel: AvatarModel) => {
-    if (liveLinkedModelIdRef.current && liveLinkedModelIdRef.current !== nextModel.id) {
-      if (liveWatcherRef.current) {
-        liveWatcherRef.current.dispose();
-        liveWatcherRef.current = null;
-      }
-      liveLinkedModelIdRef.current = null;
-      setLiveLinkStatus(null);
-    }
-    setModel(nextModel);
-    setActiveExpression('normal');
-    setActiveMotion(null);
-    setParams({ ...DEFAULT_RIG_PARAMS });
-    setResetCameraTrigger((n) => n + 1);
-    setActiveModelId(nextModel.id);
-  }, []);
-
   const handleExportZip = useCallback(async () => {
     if (isExporting) return;
     setIsExporting(true);
@@ -2501,94 +2017,6 @@ export default function App() {
       }
     },
     [applyModelToStage, isImporting, refreshHistoryLists, showToast, t]
-  );
-
-  const handleImportPsdLive = useCallback(async () => {
-    if (isImporting) return;
-    if (!supportsLiveFilePicker()) {
-      psdInputRef.current?.click();
-      return;
-    }
-    try {
-      const picked = await pickPsdFileWithHandle();
-      if (!picked) return;
-      setIsImporting(true);
-      const res = await importPsdFile(picked.file);
-      await saveHistoryModel(res.model, 'imported');
-      await refreshHistoryLists();
-      applyModelToStage(res.model);
-      attachLiveWatcher(res.model.id, {
-        kind: 'psd',
-        label: picked.handle.name,
-        handle: picked.handle,
-      });
-      setHistoryOpen(false);
-      const groupNote =
-        res.variantGroups.length > 0 ? `, ${res.variantGroups.length} nhóm biến thể` : '';
-      showToast(
-        `🟢 Đã nhập PSD + bật Live Hot-Reload (${res.layerCount} lớp${groupNote}) — Ctrl+S để cập nhật tức thì!`
-      );
-    } catch (err: any) {
-      showToast(err?.message || 'Không thể nhập file PSD.');
-    } finally {
-      setIsImporting(false);
-    }
-  }, [applyModelToStage, attachLiveWatcher, isImporting, refreshHistoryLists, showToast]);
-
-  const handleImportFolderLive = useCallback(async () => {
-    if (isImporting) return;
-    if (!supportsLiveDirectoryPicker()) {
-      folderInputRef.current?.click();
-      return;
-    }
-    try {
-      const dirHandle = await pickPngDirectoryWithHandle();
-      if (!dirHandle) return;
-      setIsImporting(true);
-      const res = await importPngFolderHandle(dirHandle);
-      await saveHistoryModel(res.model, 'imported');
-      await refreshHistoryLists();
-      applyModelToStage(res.model);
-      attachLiveWatcher(res.model.id, {
-        kind: 'png-folder',
-        label: dirHandle.name,
-        handle: dirHandle,
-      });
-      setHistoryOpen(false);
-      const groupNote =
-        res.variantGroups.length > 0 ? `, ${res.variantGroups.length} nhóm biến thể` : '';
-      showToast(
-        `🟢 Đã nhập thư mục "${dirHandle.name}" + bật Live Hot-Reload (${res.layerCount} lớp${groupNote})`
-      );
-    } catch (err: any) {
-      showToast(err?.message || 'Không thể nhập thư mục PNG.');
-    } finally {
-      setIsImporting(false);
-    }
-  }, [applyModelToStage, attachLiveWatcher, isImporting, refreshHistoryLists, showToast]);
-
-  const handleImportFolderFiles = useCallback(
-    async (files: FileList) => {
-      if (isImporting || files.length === 0) return;
-      setIsImporting(true);
-      try {
-        const res = await importPngFileList(files);
-        await saveHistoryModel(res.model, 'imported');
-        await refreshHistoryLists();
-        applyModelToStage(res.model);
-        setHistoryOpen(false);
-        const groupNote =
-          res.variantGroups.length > 0 ? `, ${res.variantGroups.length} nhóm biến thể` : '';
-        showToast(
-          `Đã nhập thư mục "${res.model.name}" (${res.layerCount} lớp${groupNote})`
-        );
-      } catch (err: any) {
-        showToast(err?.message || 'Không thể nhập thư mục ảnh PNG.');
-      } finally {
-        setIsImporting(false);
-      }
-    },
-    [applyModelToStage, isImporting, refreshHistoryLists, showToast]
   );
 
   const handleModelCreated = useCallback(
