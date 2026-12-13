@@ -235,16 +235,39 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
                 onChange={(e) => onUpdateRigPin(selectedPin.id, { name: e.target.value })}
                 className="w-full rounded border border-[#DFD9CE] px-2 py-1 text-[11px] font-semibold focus:outline-none focus:border-[#254EDB]"
               />
+              <div className="flex items-center justify-between gap-1.5 text-[10px] bg-[#F7F4EE] rounded px-2 py-1">
+                <span className="text-[#5C5750] truncate">
+                  {selectedPin.partIds.length > 0
+                    ? `Gắn riêng (${selectedPin.partIds.length} lớp)`
+                    : 'Áp dụng: Tất cả bộ phận'}
+                </span>
+                {selectedPin.partIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateRigPin(selectedPin.id, { partIds: [] })}
+                    className="shrink-0 text-[#254EDB] hover:underline font-medium cursor-pointer"
+                  >
+                    Mở tất cả
+                  </button>
+                )}
+              </div>
               {[
                 { label: 'Radius', key: 'radius' as const, min: 0.04, max: 0.35, step: 0.01, val: selectedPin.radius },
                 { label: 'Offset X', key: 'dx' as const, min: -0.15, max: 0.15, step: 0.005, val: selectedPin.dx },
                 { label: 'Offset Y', key: 'dy' as const, min: -0.15, max: 0.15, step: 0.005, val: selectedPin.dy },
                 { label: 'Rotate°', key: 'rotDeg' as const, min: -45, max: 45, step: 1, val: selectedPin.rotDeg },
+                { label: 'Lò xo (Spring)', key: 'spring' as const, min: 0, max: 1, step: 0.05, val: selectedPin.spring ?? 0 },
               ].map((s) => (
                 <div key={s.key}>
                   <div className="flex justify-between text-[10px] text-[#5C5750] mb-0.5">
                     <span>{s.label}</span>
-                    <span className="font-mono-num">{s.val.toFixed(s.key === 'rotDeg' ? 0 : 3)}</span>
+                    <span className="font-mono-num">
+                      {s.key === 'rotDeg'
+                        ? s.val.toFixed(0)
+                        : s.key === 'spring'
+                          ? `${Math.round(s.val * 100)}%`
+                          : s.val.toFixed(3)}
+                    </span>
                   </div>
                   <input
                     type="range"

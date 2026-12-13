@@ -75,6 +75,7 @@ export interface CustomRigPin {
   dx: number; // -0.15..0.15
   dy: number; // -0.15..0.15
   rotDeg: number; // -45..45
+  spring?: number; // 0..1 optional inertial spring sway
 }
 
 export interface Point2D {
@@ -115,6 +116,7 @@ export interface RigPart {
   zIndex: number;
   visible: boolean;
   opacity: number;
+  tint?: string; // optional hex tint color e.g. '#ffffff'
   depth: number; // -1 (far back) .. +1 (foreground) for 2.5D head parallax
   pivot: Point2D; // Normalized 0..1 anchor point
   bounds: RectNorm; // Non-empty region in normalized 0..1 coords
