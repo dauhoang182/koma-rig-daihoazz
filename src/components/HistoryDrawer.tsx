@@ -200,7 +200,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".zip,.json,application/zip,application/json"
+            accept=".psd,.zip,.json,application/zip,application/json"
             className="hidden"
             onChange={async (e) => {
               const f = e.target.files?.[0];

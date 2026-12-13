@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Eye,
   EyeOff,
@@ -7,20 +7,39 @@ import {
   Layers,
   ChevronUp,
   ChevronDown,
+  ChevronRight,
   Loader2,
   Image as ImageIcon,
   ImagePlus,
+  ImageUp,
   ArrowLeftRight,
   Upload,
   History,
   Sparkles,
   AlertTriangle,
   X,
+  FileCode2,
+  FolderOpen,
+  Pause,
+  Play,
+  Unlink,
+  Plus,
 } from 'lucide-react';
-import type { AvatarModel, HistoryRecordMeta, RigPart } from '../types/rig';
+import type { AvatarModel, HistoryRecordMeta, PartRole, RigPart } from '../types/rig';
 import { PART_ROLE_META } from '../engine/presets';
 import { BUILTIN_PRESET_MODELS } from '../engine/defaultPreset';
 import { useI18n } from '../i18n/I18nContext';
+import { getPartRoleKey } from '../i18n/translations';
+
+export interface LiveLinkStatus {
+  active: boolean;
+  watching: boolean;
+  kind: 'psd' | 'png-folder' | null;
+  label: string;
+  lastReloadAt: number | null;
+  reloading: boolean;
+  error: string | null;
+}
 
 interface PartsLayerRailProps {
   model: AvatarModel;
@@ -38,6 +57,15 @@ interface PartsLayerRailProps {
   onSelectPreset: (presetId: string) => void;
   onOpenHistory: () => void;
   onQuickImport: () => void;
+  onImportPsdLive?: () => void;
+  onImportFolderLive?: () => void;
+  liveLinkStatus?: LiveLinkStatus | null;
+  onLiveReloadNow?: () => void;
+  onToggleLiveWatch?: () => void;
+  onDisconnectLiveLink?: () => void;
+  onSelectVariant?: (groupName: string, partId: string | null) => void;
+  onChangePartRole?: (partId: string, role: PartRole) => void;
+  onReplacePartImage?: (partId: string, file: File) => Promise<void> | void;
   className?: string;
   onClose?: () => void;
 }
@@ -58,6 +86,15 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   onSelectPreset,
   onOpenHistory,
   onQuickImport,
+  onImportPsdLive,
+  onImportFolderLive,
+  liveLinkStatus,
+  onLiveReloadNow,
+  onToggleLiveWatch,
+  onDisconnectLiveLink,
+  onSelectVariant,
+  onChangePartRole,
+  onReplacePartImage,
   className,
   onClose,
 }) => {
@@ -65,6 +102,12 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [showSourcePreview, setShowSourcePreview] = useState(false);
   const [showQuickSwitcher, setShowQuickSwitcher] = useState(false);
+  const [showImportMenu, setShowImportMenu] = useState(false);
+  const [variantsExpanded, setVariantsExpanded] = useState(true);
+  const [dragOverPartId, setDragOverPartId] = useState<string | null>(null);
+  const importMenuRef = useRef<HTMLDivElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetPartIdRef = useRef<string | null>(null);
 
   const displayModelName = getPresetDisplayName(model.id, model.name);
 
@@ -72,16 +115,68 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   const visibleCount = model.parts.filter((p) => p.visible).length;
   const totalAvailableModels = historyRecords.length + BUILTIN_PRESET_MODELS.length;
 
+  const variantGroups = useMemo(() => {
+    const map = new Map<string, RigPart[]>();
+    for (const part of model.parts) {
+      const group = part.variantGroup?.trim();
+      if (!group) continue;
+      const list = map.get(group);
+      if (list) {
+        list.push(part);
+      } else {
+        map.set(group, [part]);
+      }
+    }
+    return Array.from(map.entries()).map(([name, parts]) => ({ name, parts }));
+  }, [model.parts]);
+
+  const roleOptions = useMemo(
+    () =>
+      (Object.keys(PART_ROLE_META) as PartRole[]).map((role) => ({
+        role,
+        label: t(getPartRoleKey(role)),
+      })),
+    [t]
+  );
+
+  const formattedReloadTime = useMemo(() => {
+    if (!liveLinkStatus?.lastReloadAt) return null;
+    try {
+      return new Date(liveLinkStatus.lastReloadAt).toLocaleTimeString([], {
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+    } catch {
+      return null;
+    }
+  }, [liveLinkStatus?.lastReloadAt]);
+
   useEffect(() => {
-    if (!showQuickSwitcher) return;
+    if (!showQuickSwitcher && !showImportMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        showImportMenu &&
+        importMenuRef.current &&
+        !importMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowImportMenu(false);
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowQuickSwitcher(false);
+        setShowImportMenu(false);
       }
     };
+    window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showQuickSwitcher]);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showQuickSwitcher, showImportMenu]);
 
   const handleDownloadPart = (part: RigPart) => {
     const a = document.createElement('a');
@@ -109,6 +204,21 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
         'w-[268px] shrink-0 h-full bg-[#FAF8F4] border-r border-[#E4DFD5] flex flex-col z-20'
       }
     >
+      <input
+        ref={replaceInputRef}
+        type="file"
+        accept="image/png,image/webp,image/jpeg"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          const targetId = replaceTargetPartIdRef.current;
+          e.target.value = '';
+          replaceTargetPartIdRef.current = null;
+          if (file && targetId && onReplacePartImage) {
+            void onReplacePartImage(targetId, file);
+          }
+        }}
+      />
       {/* TOP ACTIVE AVATAR CARD: 1-Click Replace & Inline Character Switcher */}
       <div className="p-3 border-b border-[#E4DFD5] bg-white">
         <div className="flex items-center gap-2.5">
@@ -137,6 +247,10 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                   ? 'NB3'
                   : model.createdWith === 'preset'
                   ? t('rail.sourcePreset')
+                  : model.createdWith === 'psd'
+                  ? 'PSD'
+                  : model.createdWith === 'png-folder'
+                  ? 'PNG'
                   : t('rail.sourceLocal')}
               </span>
             </div>
@@ -167,21 +281,24 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
           )}
         </div>
 
-        {/* 1-Click Primary Actions: Replace Illustration + Switch Saved Character */}
-        <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+        {/* 1-Click Primary Actions: Replace Illustration + Switch + Unified + Nhập Dropdown */}
+        <div className="mt-2.5 flex items-center gap-1">
           <button
             type="button"
             onClick={onOpenCreator}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#254EDB] hover:bg-[#1D40BC] px-2.5 py-1.5 text-[11.5px] font-semibold text-white shadow-xs transition cursor-pointer whitespace-nowrap"
+            className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 rounded-lg bg-[#254EDB] hover:bg-[#1D40BC] px-2 py-1.5 text-[11px] font-semibold text-white shadow-xs transition cursor-pointer whitespace-nowrap"
           >
             <ImagePlus className="w-3.5 h-3.5 shrink-0" />
-            {t('rail.replaceArt')}
+            <span className="truncate">{t('rail.replaceArt')}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setShowQuickSwitcher((v) => !v)}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-medium transition cursor-pointer whitespace-nowrap ${
+            onClick={() => {
+              setShowImportMenu(false);
+              setShowQuickSwitcher((v) => !v);
+            }}
+            className={`shrink-0 inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
               showQuickSwitcher
                 ? 'border-[#254EDB] bg-[#EEF2FD] text-[#254EDB]'
                 : 'border-[#DFD9CE] bg-[#FAF8F4] hover:border-[#254EDB]/40 hover:text-[#254EDB] text-[#3B3834]'
@@ -191,8 +308,181 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
             <span>{t('rail.switch')}</span>
             <span className="font-mono-num text-[10px] opacity-75">({totalAvailableModels})</span>
           </button>
+
+          <div className="relative shrink-0" ref={importMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setShowQuickSwitcher(false);
+                setShowImportMenu((v) => !v);
+              }}
+              title="Nhập PSD, Folder PNG (Live Reload) hoặc gói .zip / .komaproj"
+              className={`inline-flex items-center justify-center gap-0.5 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
+                showImportMenu
+                  ? 'border-[#254EDB] bg-[#EEF2FD] text-[#254EDB]'
+                  : 'border-[#DFD9CE] bg-[#FAF8F4] hover:border-[#254EDB]/40 hover:text-[#254EDB] text-[#3B3834]'
+              }`}
+            >
+              <Plus className="w-3 h-3 shrink-0" />
+              <span>Nhập</span>
+              <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
+            </button>
+
+            {showImportMenu && (
+              <div className="absolute right-0 mt-1.5 w-52 rounded-xl border border-[#DFD9CE] bg-white p-1 shadow-xl z-40 text-left">
+                {onImportPsdLive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowImportMenu(false);
+                      onImportPsdLive();
+                    }}
+                    className="w-full flex items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[#F5F2EB] transition cursor-pointer"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5 shrink-0 text-[#254EDB] mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-[#1A1917] truncate">
+                        Nhập file .psd
+                      </div>
+                      <div className="text-[9.5px] text-[#7A746C] leading-tight">
+                        Live Hot-Reload Ctrl+S
+                      </div>
+                    </div>
+                  </button>
+                )}
+                {onImportFolderLive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowImportMenu(false);
+                      onImportFolderLive();
+                    }}
+                    className="w-full flex items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[#F5F2EB] transition cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[#254EDB] mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-[#1A1917] truncate">
+                        Nhập Folder PNG
+                      </div>
+                      <div className="text-[9.5px] text-[#7A746C] leading-tight">
+                        Tự cập nhật khi sửa lớp
+                      </div>
+                    </div>
+                  </button>
+                )}
+                {(onImportPsdLive || onImportFolderLive) && (
+                  <div className="my-1 border-t border-[#ECE7DE]" />
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowImportMenu(false);
+                    onQuickImport();
+                  }}
+                  className="w-full flex items-start gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[#F5F2EB] transition cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0 text-[#5C5750] mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-[#1A1917] truncate">
+                      Nhập .zip / .komaproj
+                    </div>
+                    <div className="text-[9.5px] text-[#7A746C] leading-tight">
+                      Gói nhân vật hoặc dự án
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Live Hot-Reload Status Banner */}
+      {liveLinkStatus?.active && (
+        <div
+          className={`px-3 py-1.5 border-b text-[11px] transition-colors ${
+            liveLinkStatus.error
+              ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#9F1239]'
+              : liveLinkStatus.watching
+              ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+              : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+          }`}
+        >
+          <div className="flex items-center gap-1.5">
+            <span className="shrink-0 flex items-center justify-center w-3 h-3">
+              {liveLinkStatus.reloading ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : liveLinkStatus.error ? (
+                <span className="w-2 h-2 rounded-full bg-[#E11D48]" />
+              ) : liveLinkStatus.watching ? (
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10B981] opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-[#059669]" />
+                </span>
+              ) : (
+                <span className="w-2 h-2 rounded-full bg-[#D97706]" />
+              )}
+            </span>
+
+            <span className="flex-1 min-w-0 font-medium truncate" title={liveLinkStatus.label}>
+              {liveLinkStatus.label}
+            </span>
+
+            {formattedReloadTime && (
+              <span className="shrink-0 font-mono-num text-[9.5px] opacity-75">
+                {formattedReloadTime}
+              </span>
+            )}
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              {onLiveReloadNow && (
+                <button
+                  type="button"
+                  onClick={onLiveReloadNow}
+                  disabled={liveLinkStatus.reloading}
+                  title="Tải lại ngay (Reload Now)"
+                  className="p-1 rounded hover:bg-black/5 transition cursor-pointer disabled:opacity-40"
+                >
+                  <RefreshCw className={`w-3 h-3 ${liveLinkStatus.reloading ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+              {onToggleLiveWatch && (
+                <button
+                  type="button"
+                  onClick={onToggleLiveWatch}
+                  title={liveLinkStatus.watching ? 'Tạm dừng theo dõi' : 'Tiếp tục theo dõi'}
+                  className="p-1 rounded hover:bg-black/5 transition cursor-pointer"
+                >
+                  {liveLinkStatus.watching ? (
+                    <Pause className="w-3 h-3" />
+                  ) : (
+                    <Play className="w-3 h-3" />
+                  )}
+                </button>
+              )}
+              {onDisconnectLiveLink && (
+                <button
+                  type="button"
+                  onClick={onDisconnectLiveLink}
+                  title="Ngắt liên kết Live"
+                  className="p-1 rounded hover:bg-black/5 transition cursor-pointer"
+                >
+                  <Unlink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {liveLinkStatus.error && (
+            <div
+              className="mt-0.5 text-[10px] text-[#BE123C] truncate"
+              title={liveLinkStatus.error}
+            >
+              {liveLinkStatus.error}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Inline Quick Avatar Switcher */}
       {showQuickSwitcher && (
@@ -343,6 +633,71 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
         </div>
       )}
 
+      {/* Variant / Switch Groups Panel */}
+      {variantGroups.length > 0 && (
+        <div className="border-b border-[#E4DFD5] bg-[#F7F4EE]">
+          <button
+            type="button"
+            onClick={() => setVariantsExpanded((v) => !v)}
+            className="w-full px-3.5 py-1.5 flex items-center justify-between text-left hover:bg-[#F1EDE4] transition cursor-pointer"
+          >
+            <span className="text-[11px] font-semibold text-[#3B3834]">
+              Biến thể / Switch ({variantGroups.length})
+            </span>
+            {variantsExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[#7A746C]" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-[#7A746C]" />
+            )}
+          </button>
+          {variantsExpanded && (
+            <div className="px-3 pb-2.5 pt-0.5 space-y-2 max-h-[168px] overflow-y-auto atelier-scroll">
+              {variantGroups.map((group) => {
+                const allHidden = group.parts.every((p) => !p.visible);
+                return (
+                  <div key={group.name} className="space-y-1">
+                    <div className="text-[10px] font-semibold text-[#66615B] truncate" title={group.name}>
+                      {group.name}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {group.parts.map((part) => {
+                        const partName = getPartDisplayName(part);
+                        return (
+                          <button
+                            key={part.id}
+                            type="button"
+                            onClick={() => onSelectVariant?.(group.name, part.id)}
+                            title={partName}
+                            className={`px-2 py-0.5 rounded-full border text-[10.5px] font-medium transition cursor-pointer max-w-[112px] truncate ${
+                              part.visible
+                                ? 'bg-[#254EDB] text-white border-[#254EDB]'
+                                : 'bg-white text-[#4C4843] border-[#DDD7CB] hover:border-[#254EDB]/50'
+                            }`}
+                          >
+                            {partName}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => onSelectVariant?.(group.name, null)}
+                        className={`px-1.5 py-0.5 rounded-full border text-[10px] font-medium transition cursor-pointer ${
+                          allHidden
+                            ? 'bg-[#254EDB] text-white border-[#254EDB]'
+                            : 'bg-white text-[#7A746C] border-[#DDD7CB] hover:border-[#254EDB]/50'
+                        }`}
+                      >
+                        Tắt
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Compact Layer Stack Subheader */}
       <div className="px-3.5 py-2 border-b border-[#E4DFD5] bg-[#FAF8F4] flex items-center justify-between">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -359,6 +714,7 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
         {sortedPartsDesc.map((part) => {
           const meta = PART_ROLE_META[part.role];
           const isHighlighted = highlightedPartId === part.id;
+          const isDragOver = dragOverPartId === part.id;
           const isRegen = regeneratingId === part.id;
           const partLabel = getPartDisplayName(part);
 
@@ -368,12 +724,49 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
               onMouseEnter={() => onHighlightPart(part.id)}
               onMouseLeave={() => onHighlightPart(null)}
               onClick={() => onHighlightPart(isHighlighted ? null : part.id)}
+              onDragOver={(e) => {
+                if (onReplacePartImage && e.dataTransfer?.types?.includes('Files')) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = 'copy';
+                  if (dragOverPartId !== part.id) {
+                    setDragOverPartId(part.id);
+                  }
+                }
+              }}
+              onDragLeave={(e) => {
+                if (dragOverPartId === part.id && !e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setDragOverPartId(null);
+                }
+              }}
+              onDrop={(e) => {
+                if (!onReplacePartImage) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setDragOverPartId(null);
+                const files = Array.from(e.dataTransfer?.files || []);
+                const imageFile = files.find(
+                  (file) => file.type.startsWith('image/') || /\.(png|webp|jpe?g)$/i.test(file.name)
+                );
+                if (imageFile) {
+                  void onReplacePartImage(part.id, imageFile);
+                }
+              }}
               className={`group relative flex items-center gap-2.5 rounded-lg border px-2 py-1.5 h-[52px] transition overflow-hidden ${
-                isHighlighted
+                isDragOver
+                  ? 'border-[#254EDB] border-dashed bg-[#EEF2FD] ring-1 ring-[#254EDB]/40'
+                  : isHighlighted
                   ? 'border-[#254EDB]/55 bg-[#EEF2FD] shadow-xs'
                   : 'border-[#E6E1D8] bg-white hover:border-[#CFC8BC]'
               } ${!part.visible ? 'opacity-50 bg-[#F4F1EA]' : ''}`}
             >
+              {isDragOver && (
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#EEF2FD]/80 backdrop-blur-[1px]">
+                  <span className="rounded-full bg-[#254EDB] px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow-xs">
+                    Thả PNG để thay lớp
+                  </span>
+                </div>
+              )}
               {/* Checkerboard Part Thumbnail */}
               <div className="w-8 h-9 rounded-md checker-thumb-light border border-[#DFD9CE] overflow-hidden shrink-0 flex items-center justify-center">
                 <img
@@ -403,27 +796,62 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-[#7D776E] whitespace-nowrap overflow-hidden">
-                  <span className="font-mono-num shrink-0">Z{part.zIndex}</span>
-                  <span className="shrink-0">·</span>
-                  <span className="font-mono-num shrink-0">
-                    D{part.depth >= 0 ? `+${part.depth.toFixed(1)}` : part.depth.toFixed(1)}
-                  </span>
-                  <span className="shrink-0">·</span>
-                  <span
-                    className={`shrink-0 ${
-                      part.source === 'nano-banana-3'
-                        ? 'text-[#254EDB] font-medium'
-                        : 'text-[#8C867D]'
-                    }`}
+                {onChangePartRole && isHighlighted ? (
+                  <div
+                    className="mt-0.5 flex items-center gap-1"
+                    onClick={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
                   >
-                    {part.source === 'nano-banana-3'
-                      ? 'NB3'
-                      : part.source === 'preset'
-                      ? t('rail.sourcePresetPart')
-                      : t('rail.sourceLocal')}
-                  </span>
-                </div>
+                    <select
+                      value={part.role}
+                      aria-label="Part role"
+                      onChange={(e) => onChangePartRole(part.id, e.target.value as PartRole)}
+                      className="h-[16px] max-w-full rounded border border-[#CFC8BC] bg-white px-1 text-[10px] leading-none text-[#3B3834] focus:outline-none focus:border-[#254EDB] cursor-pointer"
+                    >
+                      {roleOptions.map((opt) => (
+                        <option key={opt.role} value={opt.role}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-[#7D776E] whitespace-nowrap overflow-hidden">
+                    <span className="font-mono-num shrink-0">Z{part.zIndex}</span>
+                    <span className="shrink-0">·</span>
+                    <span className="font-mono-num shrink-0">
+                      D{part.depth >= 0 ? `+${part.depth.toFixed(1)}` : part.depth.toFixed(1)}
+                    </span>
+                    <span className="shrink-0">·</span>
+                    <span
+                      className={`shrink-0 ${
+                        part.source === 'nano-banana-3'
+                          ? 'text-[#254EDB] font-medium'
+                          : part.source === 'psd' || part.source === 'png-folder'
+                          ? 'text-[#059669] font-medium'
+                          : 'text-[#8C867D]'
+                      }`}
+                    >
+                      {part.source === 'nano-banana-3'
+                        ? 'NB3'
+                        : part.source === 'preset'
+                        ? t('rail.sourcePresetPart')
+                        : part.source === 'psd'
+                        ? 'PSD'
+                        : part.source === 'png-folder'
+                        ? 'PNG'
+                        : t('rail.sourceLocal')}
+                    </span>
+                    {part.variantGroup && (
+                      <span
+                        title={part.variantGroup}
+                        className="px-1 rounded bg-[#EEF2FD] text-[#254EDB] border border-[#254EDB]/20 text-[9px] leading-tight truncate max-w-[70px]"
+                      >
+                        {part.variantGroup}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Floating Hover / Tap Action Pill (zero layout shift!) */}
@@ -485,6 +913,19 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                         className="w-3.5 h-3.5 rounded border border-[#D4CEC3] cursor-pointer bg-transparent p-0"
                       />
                     </label>
+                  )}
+                  {onReplacePartImage && (
+                    <button
+                      type="button"
+                      title="Thay ảnh PNG cho lớp này (hoặc kéo thả file ảnh vào đây)"
+                      onClick={() => {
+                        replaceTargetPartIdRef.current = part.id;
+                        replaceInputRef.current?.click();
+                      }}
+                      className="p-1 rounded hover:bg-white text-[#5D5851] hover:text-[#254EDB] transition cursor-pointer"
+                    >
+                      <ImageUp className="w-3.5 h-3.5" />
+                    </button>
                   )}
                   <button
                     title={t('rail.downloadPng')}

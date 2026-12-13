@@ -24,6 +24,11 @@ import {
   SlidersHorizontal,
   X,
   Film,
+  Package,
+  ChevronDown,
+  FileCode2,
+  FolderOpen,
+  Folder,
 } from 'lucide-react';
 import type {
   AvatarLandmarks,
@@ -32,6 +37,7 @@ import type {
   ExpressionId,
   HistoryRecordMeta,
   MotionId,
+  PartRole,
   RigParams,
   RigPart,
   StageBackground,
@@ -42,6 +48,7 @@ import {
   DEFAULT_RIG_PARAMS,
   EXPRESSION_PRESETS,
   MOTION_PRESETS,
+  PART_ROLE_META,
 } from './engine/presets';
 import {
   DEFAULT_PRESET_MODEL,
@@ -72,11 +79,13 @@ import {
   createHeadSwayClip,
   createHipSwayClips,
   createNodClip,
+  createPinClip,
   createPopClip,
   createWindGustClip,
   createWinkClip,
   createZoomPopClip,
   evaluateTimeline,
+  evaluateTimelinePins,
   evaluateTimelineVisibility,
   getActiveParamKeysAtTime,
   loadSavedTimeline,
@@ -103,6 +112,44 @@ import {
   exportHistoryBackupZip,
   importRigFromFile,
 } from './utils/rigArchive';
+import {
+  importPsdFile,
+  importPngFolderHandle,
+  importPngFileList,
+  measureCanvasAlphaBounds,
+  pickPsdFileWithHandle,
+  pickPngDirectoryWithHandle,
+  supportsLiveFilePicker,
+  supportsLiveDirectoryPicker,
+} from './utils/psdImporter';
+import {
+  LiveSourceWatcher,
+  mergeHotReloadModel,
+  type LiveLinkStatus,
+  type LiveSourceTarget,
+} from './utils/liveSourceWatcher';
+import {
+  type CustomExpressionSlot,
+  extractModifiedParams,
+  loadCustomExpressions,
+  mirrorCustomPin,
+  mirrorRigParams,
+  parsePoseClipboard,
+  parseTimelineClipboard,
+  saveCustomExpressions,
+  serializePoseClipboard,
+  serializeTimelineClipboard,
+} from './utils/poseAndExpressionUtils';
+import {
+  type SmartLinkRule,
+  loadSmartLinks,
+  saveSmartLinks,
+} from './utils/smartLinks';
+import {
+  exportKomaProjectZip,
+  importKomaProjectZip,
+  isKomaProjectZip,
+} from './utils/projectBundle';
 import {
   supportsDirectoryExport,
   triggerVideoDownload,
@@ -153,16 +200,25 @@ export default function App() {
   } = useI18n();
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const langMenuRef = useRef<HTMLDivElement>(null);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const fileMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!langMenuOpen) return;
+    if (!langMenuOpen && !fileMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (langMenuOpen && langMenuRef.current && !langMenuRef.current.contains(target)) {
         setLangMenuOpen(false);
+      }
+      if (fileMenuOpen && fileMenuRef.current && !fileMenuRef.current.contains(target)) {
+        setFileMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLangMenuOpen(false);
+      if (e.key === 'Escape') {
+        setLangMenuOpen(false);
+        setFileMenuOpen(false);
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -170,7 +226,7 @@ export default function App() {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [langMenuOpen]);
+  }, [langMenuOpen, fileMenuOpen]);
 
   const [model, setModel] = useState<AvatarModel>(DEFAULT_PRESET_MODEL);
   const [params, setParams] = useState<RigParams>({ ...DEFAULT_RIG_PARAMS });
@@ -301,6 +357,15 @@ export default function App() {
 
   const timelineParamsRef = useRef<RigParams | null>({ ...DEFAULT_RIG_PARAMS });
   const timelineVisibilityRef = useRef<Record<string, boolean> | null>(null);
+  const timelinePinsRef = useRef<CustomRigPin[] | undefined>(undefined);
+  const timelinePinsPoolRef = useRef<CustomRigPin[]>([]);
+  const loadedAudioFileRef = useRef<File | null>(null);
+  const [customExpressions, setCustomExpressions] = useState<CustomExpressionSlot[]>(() =>
+    loadCustomExpressions()
+  );
+  const [smartLinks, setSmartLinks] = useState<SmartLinkRule[]>(() => loadSmartLinks());
+  const [seamlessLoopExport, setSeamlessLoopExport] = useState<boolean>(true);
+  const [isExportingProject, setIsExportingProject] = useState<boolean>(false);
   const audioPlayerRef = useRef<TimelineAudioPlayer>(new TimelineAudioPlayer());
   const audioTrackRef = useRef<LoadedAudioTrack | null>(null);
   audioTrackRef.current = audioTrack;
@@ -417,6 +482,12 @@ export default function App() {
       timelineProject,
       timelineTimeRef.current
     );
+    timelinePinsRef.current = evaluateTimelinePins(
+      timelineProject,
+      timelineTimeRef.current,
+      modelRef.current.customPins,
+      timelinePinsPoolRef.current
+    );
     if (playheadBarRef.current) {
       const pct = (timelineTimeRef.current / Math.max(0.1, timelineProject.durationSec)) * 100;
       playheadBarRef.current.style.left = `${Math.max(0, Math.min(100, pct))}%`;
@@ -494,10 +565,17 @@ export default function App() {
     }
   }, []);
   const [isImporting, setIsImporting] = useState(false);
+  const [liveLinkStatus, setLiveLinkStatus] = useState<LiveLinkStatus | null>(null);
   const [isStageDragOver, setIsStageDragOver] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const importInputRef = useRef<HTMLInputElement>(null);
+  const psdInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const liveWatcherRef = useRef<LiveSourceWatcher | null>(null);
+  const liveLinkedModelIdRef = useRef<string | null>(null);
+  const modelRef = useRef<AvatarModel>(model);
+  modelRef.current = model;
   const autoSaveTimerRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
   const lastUserActivityAtRef = useRef<number>(0);
@@ -1012,6 +1090,12 @@ export default function App() {
       if (!timelineParamsRef.current) timelineParamsRef.current = { ...DEFAULT_RIG_PARAMS };
       evaluateTimeline(proj, nextT, getTimelineBase(), timelineParamsRef.current);
       timelineVisibilityRef.current = evaluateTimelineVisibility(proj, nextT);
+      timelinePinsRef.current = evaluateTimelinePins(
+        proj,
+        nextT,
+        modelRef.current.customPins,
+        timelinePinsPoolRef.current
+      );
 
       const safeDur = Math.max(0.1, proj.durationSec);
       const ratio = nextT / safeDur;
@@ -1049,6 +1133,12 @@ export default function App() {
     if (!timelineParamsRef.current) timelineParamsRef.current = { ...DEFAULT_RIG_PARAMS };
     evaluateTimeline(timelineProjectRef.current, clamped, getTimelineBase(), timelineParamsRef.current);
     timelineVisibilityRef.current = evaluateTimelineVisibility(timelineProjectRef.current, clamped);
+    timelinePinsRef.current = evaluateTimelinePins(
+      timelineProjectRef.current,
+      clamped,
+      modelRef.current.customPins,
+      timelinePinsPoolRef.current
+    );
     if (playheadBarRef.current) {
       playheadBarRef.current.style.left = `${(clamped / Math.max(0.1, timelineProjectRef.current.durationSec)) * 100}%`;
     }
@@ -1066,11 +1156,53 @@ export default function App() {
       return;
     }
 
+    if (mode === 'gif' || mode === 'webp') {
+      try {
+        setTimelinePlaying(false);
+        const proj = timelineProjectRef.current;
+        const base = getTimelineBase();
+        const basePins = modelRef.current.customPins;
+        setPngExportProgress('0%');
+        const res = await stageRef.current?.exportAnimated({
+          format: mode,
+          transparent: true,
+          fps: 15,
+          maxDimension: 540,
+          durationSec: proj.durationSec,
+          framing: exportFraming,
+          seamlessLoop: seamlessLoopExport,
+          evaluateAt: (tSec) => ({
+            params: evaluateTimeline(proj, tSec, base),
+            visibility: evaluateTimelineVisibility(proj, tSec),
+            customPins: evaluateTimelinePins(proj, tSec, basePins),
+          }),
+          onProgress: (f, total) => setPngExportProgress(`${Math.round((f / total) * 100)}%`),
+        });
+        setPngExportProgress(null);
+        if (res) {
+          const url = URL.createObjectURL(res.blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${model.name}_loop.${res.ext}`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          showToast(
+            `Đã xuất ${res.ext.toUpperCase()} động (${res.frameCount}f, ${res.width}×${res.height}, ${(res.blob.size / 1024).toFixed(0)} KB)`
+          );
+        }
+      } catch (err: any) {
+        setPngExportProgress(null);
+        showToast(err?.message || `Không thể xuất ${mode.toUpperCase()} động.`);
+      }
+      return;
+    }
+
     if (mode === 'png-seq' || mode === 'png-folder') {
       try {
         setTimelinePlaying(false);
         const proj = timelineProjectRef.current;
         const base = getTimelineBase();
+        const basePins = modelRef.current.customPins;
         const useFolder = mode === 'png-folder' && supportsDirectoryExport();
         setPngExportProgress('0%');
         const res = await stageRef.current?.exportPngSequence({
@@ -1079,9 +1211,11 @@ export default function App() {
           durationSec: proj.durationSec,
           framing: exportFraming,
           target: useFolder ? 'folder' : 'zip',
+          seamlessLoop: seamlessLoopExport,
           evaluateAt: (tSec) => ({
             params: evaluateTimeline(proj, tSec, base),
             visibility: evaluateTimelineVisibility(proj, tSec),
+            customPins: evaluateTimelinePins(proj, tSec, basePins),
           }),
           onProgress: (f, total) => setPngExportProgress(`${Math.round((f / total) * 100)}%`),
         });
@@ -1112,16 +1246,25 @@ export default function App() {
       }
       const proj = timelineProjectRef.current;
       const base = getTimelineBase();
+      const basePins = modelRef.current.customPins;
+      const evalAt = (tSec: number) => ({
+        params: evaluateTimeline(proj, tSec, base),
+        visibility: evaluateTimelineVisibility(proj, tSec),
+        customPins: evaluateTimelinePins(proj, tSec, basePins),
+      });
       const customLayout =
         exportFraming === 'timeline-union'
           ? stageRef.current?.computeTimelineUnionLayout({
               durationSec: proj.durationSec,
-              evaluateAt: (tSec) => ({
-                params: evaluateTimeline(proj, tSec, base),
-                visibility: evaluateTimelineVisibility(proj, tSec),
-              }),
+              evaluateAt: evalAt,
             }) ?? undefined
           : undefined;
+      if (seamlessLoopExport) {
+        stageRef.current?.warmUpPhysicsForLoop({
+          durationSec: proj.durationSec,
+          evaluateAt: evalAt,
+        });
+      }
       handleTimelineSeek(0);
       const capturedAudio = audioTrackRef.current
         ? audioPlayerRef.current.start(audioTrackRef.current.buffer, 0, true)
@@ -1151,11 +1294,12 @@ export default function App() {
       audioPlayerRef.current.stop();
       showToast(err?.message || t('toast.recStopFailed'));
     }
-  }, [exportFraming, finishTimelineRecording, getTimelineBase, handleTimelineSeek, model.name, settings.editLandmarks, showToast, t]);
+  }, [exportFraming, finishTimelineRecording, getTimelineBase, handleTimelineSeek, model.name, seamlessLoopExport, settings.editLandmarks, showToast, t]);
 
   const handleLoadAudioFile = useCallback(async (file: File) => {
     try {
       const loaded = await decodeAudioFile(file);
+      loadedAudioFileRef.current = file;
       setAudioTrack(loaded);
       const nextDur = Math.max(1, Math.min(30, Math.ceil(loaded.durationSec * 2) / 2));
       updateTimelineProject((prev) => ({
@@ -1240,6 +1384,315 @@ export default function App() {
     });
     if (selectedPinId === pinId) setSelectedPinId(null);
   }, [schedulePersistModelEdit, selectedPinId]);
+
+  const handleMirrorDuplicatePin = useCallback(
+    (pinId: string) => {
+      const curr = modelRef.current;
+      const src = (curr.customPins || []).find((p) => p.id === pinId);
+      if (!src) return;
+      const mirrored = mirrorCustomPin(src, curr.parts, curr.customPins || []);
+      setModel((m) => {
+        const next: AvatarModel = {
+          ...m,
+          customPins: [...(m.customPins || []), mirrored],
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+      setSelectedPinId(mirrored.id);
+      setShowRigPins(true);
+      showToast(`Đã nhân bản đối xứng Pin "${mirrored.name}"`);
+    },
+    [schedulePersistModelEdit, showToast]
+  );
+
+  const handleKeyPinToTimeline = useCallback(
+    (pin: CustomRigPin) => {
+      const clip = createPinClip(
+        timelineTimeRef.current,
+        pin.id,
+        { dx: pin.dx, dy: pin.dy, rotDeg: pin.rotDeg },
+        pin.name
+      );
+      updateTimelineProject((prev) => {
+        const target =
+          prev.tracks.find((tr) => tr.id === selectedTrackIdRef.current && !tr.locked) ||
+          prev.tracks.find((tr) => !tr.locked) ||
+          prev.tracks[0];
+        if (!target) return prev;
+        return {
+          ...prev,
+          tracks: prev.tracks.map((tr) =>
+            tr.id === target.id ? { ...tr, clips: [...tr.clips, clip] } : tr
+          ),
+        };
+      });
+      setSelectedClipId(clip.id);
+      showToast(`Đã chèn clip diễn hoạt Pin "${pin.name}" @ ${timelineTimeRef.current.toFixed(2)}s`);
+    },
+    [showToast, updateTimelineProject]
+  );
+
+  const handleChangeSmartLinks = useCallback((next: SmartLinkRule[]) => {
+    setSmartLinks(next);
+    saveSmartLinks(next);
+  }, []);
+
+  const handleSaveCustomExpression = useCallback(
+    (slot: number) => {
+      const currModel = modelRef.current;
+      const variantSelections: Record<string, string | null> = {};
+      for (const p of currModel.parts) {
+        if (!p.variantGroup) continue;
+        if (!(p.variantGroup in variantSelections)) {
+          variantSelections[p.variantGroup] = null;
+        }
+        if (p.visible) {
+          variantSelections[p.variantGroup] = p.id;
+        }
+      }
+      const nextSlot: CustomExpressionSlot = {
+        slot,
+        name: `Biểu cảm ${slot}`,
+        params: extractModifiedParams(params),
+        ...(Object.keys(variantSelections).length > 0 ? { variantSelections } : {}),
+        updatedAt: Date.now(),
+      };
+      setCustomExpressions((prev) => {
+        const updated = [...prev.filter((s) => s.slot !== slot), nextSlot].sort(
+          (a, b) => a.slot - b.slot
+        );
+        saveCustomExpressions(updated);
+        return updated;
+      });
+      showToast(`Đã lưu Biểu cảm #${slot} (bấm phím ${slot} để gọi nhanh)`);
+    },
+    [params, showToast]
+  );
+
+  const handleApplyCustomExpression = useCallback(
+    (slot: number) => {
+      const found = customExpressions.find((s) => s.slot === slot);
+      if (!found) return;
+      setActiveExpression('normal');
+      setParams({ ...DEFAULT_RIG_PARAMS, ...found.params });
+      if (found.variantSelections && Object.keys(found.variantSelections).length > 0) {
+        const vs = found.variantSelections;
+        setModel((m) => {
+          let changed = false;
+          const nextParts = m.parts.map((p) => {
+            if (!p.variantGroup || !(p.variantGroup in vs)) return p;
+            const wantVis = vs[p.variantGroup] !== null && vs[p.variantGroup] === p.id;
+            if (p.visible !== wantVis) changed = true;
+            return { ...p, visible: wantVis };
+          });
+          if (!changed) return m;
+          const next = { ...m, parts: nextParts };
+          schedulePersistModelEdit(next);
+          return next;
+        });
+      }
+      showToast(`Biểu cảm #${slot}: ${found.name}`);
+    },
+    [customExpressions, schedulePersistModelEdit, showToast]
+  );
+
+  const handleClearCustomExpression = useCallback(
+    (slot: number) => {
+      setCustomExpressions((prev) => {
+        const updated = prev.filter((s) => s.slot !== slot);
+        saveCustomExpressions(updated);
+        return updated;
+      });
+      showToast(`Đã xóa ô Biểu cảm #${slot}`);
+    },
+    [showToast]
+  );
+
+  // Global hotkeys 1-9 for Custom Expressions
+  useEffect(() => {
+    if (creatorOpen || settingsOpen || historyOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (/^[1-9]$/.test(e.key)) {
+        const slotNum = Number(e.key);
+        if (customExpressions.some((s) => s.slot === slotNum)) {
+          e.preventDefault();
+          handleApplyCustomExpression(slotNum);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [creatorOpen, customExpressions, handleApplyCustomExpression, historyOpen, settingsOpen]);
+
+  const handleMirrorPose = useCallback(() => {
+    setParams((prev) => mirrorRigParams(prev));
+    showToast('Đã lật đối xứng Pose (Trái ↔ Phải)');
+  }, [showToast]);
+
+  const handleCopyPose = useCallback(async () => {
+    try {
+      const variantSelections: Record<string, string | null> = {};
+      for (const p of modelRef.current.parts) {
+        if (!p.variantGroup) continue;
+        if (!(p.variantGroup in variantSelections)) variantSelections[p.variantGroup] = null;
+        if (p.visible) variantSelections[p.variantGroup] = p.id;
+      }
+      const payload = serializePoseClipboard(
+        params,
+        Object.keys(variantSelections).length > 0 ? variantSelections : undefined
+      );
+      await navigator.clipboard.writeText(payload);
+      showToast('Đã copy Pose vào clipboard (có thể dán sang nhân vật khác)');
+    } catch {
+      showToast('Không thể truy cập clipboard để copy Pose.');
+    }
+  }, [params, showToast]);
+
+  const handlePastePose = useCallback(async () => {
+    try {
+      const raw = await navigator.clipboard.readText();
+      const parsed = parsePoseClipboard(raw);
+      if (!parsed) {
+        showToast('Clipboard không chứa dữ liệu Pose KomaRig hợp lệ.');
+        return;
+      }
+      setActiveExpression('normal');
+      setParams({ ...DEFAULT_RIG_PARAMS, ...parsed.params });
+      showToast('Đã dán Pose thành công!');
+    } catch {
+      showToast('Không thể đọc clipboard để dán Pose.');
+    }
+  }, [showToast]);
+
+  const handleCopyTimeline = useCallback(async () => {
+    try {
+      const payload = serializeTimelineClipboard(timelineProjectRef.current);
+      await navigator.clipboard.writeText(payload);
+      showToast('Đã copy toàn bộ Timeline (có thể dán sang nhân vật khác)');
+    } catch {
+      showToast('Không thể truy cập clipboard để copy Timeline.');
+    }
+  }, [showToast]);
+
+  const handlePasteTimeline = useCallback(async () => {
+    try {
+      const raw = await navigator.clipboard.readText();
+      const parsed = parseTimelineClipboard(raw);
+      if (!parsed) {
+        showToast('Clipboard không chứa dữ liệu Timeline KomaRig hợp lệ.');
+        return;
+      }
+      updateTimelineProject(() => parsed);
+      showToast(`Đã dán Timeline (${parsed.tracks.length} track, ${parsed.durationSec}s)`);
+    } catch {
+      showToast('Không thể đọc clipboard để dán Timeline.');
+    }
+  }, [showToast, updateTimelineProject]);
+
+  const handleReplacePartImage = useCallback(
+    async (partId: string, file: File) => {
+      const curr = modelRef.current;
+      const targetPart = curr.parts.find((p) => p.id === partId);
+      if (!targetPart) return;
+      try {
+        const tempUrl = URL.createObjectURL(file);
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Không thể đọc ảnh PNG này.'));
+          el.src = tempUrl;
+        });
+        URL.revokeObjectURL(tempUrl);
+
+        const targetW = Math.max(64, curr.width || img.naturalWidth || 1024);
+        const targetH = Math.max(64, curr.height || img.naturalHeight || 1024);
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D không khả dụng.');
+
+        // If exact same dimensions, draw 1:1; otherwise fit centered preserving aspect
+        if (img.naturalWidth === targetW && img.naturalHeight === targetH) {
+          ctx.drawImage(img, 0, 0);
+        } else {
+          const scale = Math.min(targetW / Math.max(1, img.naturalWidth), targetH / Math.max(1, img.naturalHeight));
+          const dw = img.naturalWidth * scale;
+          const dh = img.naturalHeight * scale;
+          ctx.drawImage(img, (targetW - dw) * 0.5, (targetH - dh) * 0.5, dw, dh);
+        }
+
+        const { bounds, hasPixels } = measureCanvasAlphaBounds(canvas);
+        if (!hasPixels) {
+          showToast('Ảnh thả vào hoàn toàn trong suốt, không thể thay lớp.');
+          return;
+        }
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+        });
+        const nextUrl = URL.createObjectURL(blob);
+        const oldUrl = targetPart.imageUrl;
+
+        setModel((m) => {
+          const next: AvatarModel = {
+            ...m,
+            parts: m.parts.map((p) =>
+              p.id === partId ? { ...p, imageUrl: nextUrl, bounds } : p
+            ),
+          };
+          schedulePersistModelEdit(next);
+          return next;
+        });
+
+        if (oldUrl.startsWith('blob:')) {
+          window.setTimeout(() => {
+            try {
+              URL.revokeObjectURL(oldUrl);
+            } catch {
+              // ignore
+            }
+          }, 2000);
+        }
+        showToast(`Đã thay ảnh cho lớp "${targetPart.name}" (giữ nguyên Pins & Timeline)`);
+      } catch (err: any) {
+        showToast(err?.message || 'Không thể thay ảnh cho lớp này.');
+      }
+    },
+    [schedulePersistModelEdit, showToast]
+  );
+
+  const handleExportProjectZip = useCallback(async () => {
+    if (isExportingProject) return;
+    setIsExportingProject(true);
+    try {
+      await exportKomaProjectZip({
+        model: modelRef.current,
+        timeline: timelineProjectRef.current,
+        audioFile: loadedAudioFileRef.current,
+        audioName: audioTrackRef.current?.name ?? null,
+        customExpressions,
+        smartLinks,
+        macros,
+      });
+      showToast(`Đã lưu trọn gói dự án "${modelRef.current.name}.komaproj.zip"`);
+    } catch (err: any) {
+      showToast(err?.message || 'Không thể đóng gói dự án .komaproj.zip.');
+    } finally {
+      setIsExportingProject(false);
+    }
+  }, [customExpressions, isExportingProject, macros, showToast, smartLinks]);
 
   const handleSaveMacro = useCallback(() => {
     const allClips = timelineProject.tracks.flatMap((tr) => tr.clips);
@@ -1567,6 +2020,48 @@ export default function App() {
     [schedulePersistModelEdit]
   );
 
+  const handleSelectVariant = useCallback(
+    (groupName: string, partId: string | null) => {
+      setModel((m) => {
+        const next: AvatarModel = {
+          ...m,
+          parts: m.parts.map((p) => {
+            if (p.variantGroup !== groupName) return p;
+            return { ...p, visible: partId !== null && p.id === partId };
+          }),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
+
+  const handleChangePartRole = useCallback(
+    (partId: string, role: PartRole) => {
+      const meta = PART_ROLE_META[role];
+      setModel((m) => {
+        const next: AvatarModel = {
+          ...m,
+          parts: m.parts.map((p) =>
+            p.id === partId
+              ? {
+                  ...p,
+                  role,
+                  depth: meta?.defaultDepth ?? p.depth,
+                  followHead: meta?.defaultFollowHead ?? p.followHead,
+                  physicsWeight: meta?.defaultPhysics ?? p.physicsWeight,
+                }
+              : p
+          ),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
+
   const handleMovePartZ = useCallback(
     (partId: string, dir: 'up' | 'down') => {
       setModel((m) => {
@@ -1691,7 +2186,133 @@ export default function App() {
     ]
   );
 
+  const disconnectLiveLink = useCallback(
+    (silent = false) => {
+      if (liveWatcherRef.current) {
+        liveWatcherRef.current.dispose();
+        liveWatcherRef.current = null;
+      }
+      liveLinkedModelIdRef.current = null;
+      setLiveLinkStatus(null);
+      if (!silent) {
+        showToast('Đã ngắt liên kết Live Hot-Reload');
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (liveWatcherRef.current) {
+        liveWatcherRef.current.dispose();
+        liveWatcherRef.current = null;
+      }
+    };
+  }, []);
+
+  const attachLiveWatcher = useCallback(
+    (modelId: string, target: LiveSourceTarget) => {
+      if (liveWatcherRef.current) {
+        liveWatcherRef.current.dispose();
+        liveWatcherRef.current = null;
+      }
+      liveLinkedModelIdRef.current = modelId;
+      setLiveLinkStatus({
+        active: true,
+        watching: true,
+        kind: target.kind,
+        label: target.label,
+        lastReloadAt: null,
+        reloading: false,
+        error: null,
+      });
+
+      const watcher = new LiveSourceWatcher({
+        target,
+        pollIntervalMs: 1200,
+        debounceMs: 350,
+        onReload: (incomingModel, changedKeys) => {
+          const curr = modelRef.current;
+          if (!curr || curr.id !== liveLinkedModelIdRef.current) {
+            for (const p of incomingModel.parts) {
+              if (p.imageUrl.startsWith('blob:')) {
+                try {
+                  URL.revokeObjectURL(p.imageUrl);
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            if (incomingModel.sourceImageUrl.startsWith('blob:')) {
+              try {
+                URL.revokeObjectURL(incomingModel.sourceImageUrl);
+              } catch {
+                // ignore
+              }
+            }
+            return;
+          }
+
+          const merged = mergeHotReloadModel(curr, incomingModel, changedKeys);
+          setModel(merged.model);
+          schedulePersistModelEdit(merged.model);
+
+          if (merged.revokedUrls.length > 0) {
+            const toRevoke = [...merged.revokedUrls];
+            window.setTimeout(() => {
+              for (const url of toRevoke) {
+                try {
+                  URL.revokeObjectURL(url);
+                } catch {
+                  // ignore
+                }
+              }
+            }, 2000);
+          }
+
+          const summaryParts: string[] = [];
+          if (merged.updatedCount > 0) summaryParts.push(`cập nhật ${merged.updatedCount} lớp`);
+          if (merged.addedCount > 0) summaryParts.push(`thêm ${merged.addedCount} lớp`);
+          if (merged.removedCount > 0) summaryParts.push(`xóa ${merged.removedCount} lớp`);
+          const detail = summaryParts.length > 0 ? summaryParts.join(', ') : 'đã đồng bộ lại';
+          showToast(`⚡ Live Reload: ${detail} (giữ nguyên Pins & Timeline)`);
+        },
+        onStatusChange: (patch) => {
+          setLiveLinkStatus((prev) => (prev ? { ...prev, ...patch } : prev));
+        },
+        onError: (err) => {
+          showToast(`Live Reload lỗi: ${err.message}`);
+        },
+      });
+      liveWatcherRef.current = watcher;
+      watcher.start();
+    },
+    [schedulePersistModelEdit, showToast]
+  );
+
+  const handleLiveReloadNow = useCallback(() => {
+    void liveWatcherRef.current?.reloadNow();
+  }, []);
+
+  const handleToggleLiveWatch = useCallback(() => {
+    const w = liveWatcherRef.current;
+    if (!w) return;
+    if (w.isWatching()) {
+      w.pause();
+    } else {
+      w.resume();
+    }
+  }, []);
+
   const applyModelToStage = useCallback((nextModel: AvatarModel) => {
+    if (liveLinkedModelIdRef.current && liveLinkedModelIdRef.current !== nextModel.id) {
+      if (liveWatcherRef.current) {
+        liveWatcherRef.current.dispose();
+        liveWatcherRef.current = null;
+      }
+      liveLinkedModelIdRef.current = null;
+      setLiveLinkStatus(null);
+    }
     setModel(nextModel);
     setActiveExpression('normal');
     setActiveMotion(null);
@@ -1759,6 +2380,54 @@ export default function App() {
       if (isImporting) return;
       setIsImporting(true);
       try {
+        if (file.name.toLowerCase().endsWith('.psd')) {
+          const importedPsd = await importPsdFile(file);
+          await saveHistoryModel(importedPsd.model, 'imported');
+          await refreshHistoryLists();
+          applyModelToStage(importedPsd.model);
+          setHistoryOpen(false);
+          const groupNote =
+            importedPsd.variantGroups.length > 0
+              ? `, ${importedPsd.variantGroups.length} nhóm biến thể`
+              : '';
+          showToast(
+            `Đã nhập PSD "${importedPsd.model.name}" (${importedPsd.layerCount} lớp${groupNote})`
+          );
+          return;
+        }
+
+        if (await isKomaProjectZip(file)) {
+          const bundle = await importKomaProjectZip(file);
+          await saveHistoryModel(bundle.model, 'imported');
+          await refreshHistoryLists();
+          applyModelToStage(bundle.model);
+          updateTimelineProject(() => bundle.timeline, { recordHistory: false });
+          if (bundle.customExpressions) {
+            setCustomExpressions(bundle.customExpressions);
+            saveCustomExpressions(bundle.customExpressions);
+          }
+          if (bundle.smartLinks) {
+            setSmartLinks(bundle.smartLinks);
+            saveSmartLinks(bundle.smartLinks);
+          }
+          if (bundle.macros) {
+            setMacros(bundle.macros);
+            saveTimelineMacros(bundle.macros);
+          }
+          if (bundle.audioFile) {
+            await handleLoadAudioFile(bundle.audioFile);
+          } else {
+            loadedAudioFileRef.current = null;
+            audioPlayerRef.current.stop();
+            setAudioTrack(null);
+          }
+          setHistoryOpen(false);
+          showToast(
+            `Đã mở trọn gói dự án "${bundle.model.name}" (${bundle.model.parts.length} lớp, ${bundle.timeline.tracks.length} track)`
+          );
+          return;
+        }
+
         const existingRecords = await listHistoryMeta();
         const existingIds = new Set(existingRecords.map((r) => r.id));
         const result = await importRigFromFile(file);
@@ -1808,6 +2477,94 @@ export default function App() {
       }
     },
     [applyModelToStage, isImporting, refreshHistoryLists, showToast, t]
+  );
+
+  const handleImportPsdLive = useCallback(async () => {
+    if (isImporting) return;
+    if (!supportsLiveFilePicker()) {
+      psdInputRef.current?.click();
+      return;
+    }
+    try {
+      const picked = await pickPsdFileWithHandle();
+      if (!picked) return;
+      setIsImporting(true);
+      const res = await importPsdFile(picked.file);
+      await saveHistoryModel(res.model, 'imported');
+      await refreshHistoryLists();
+      applyModelToStage(res.model);
+      attachLiveWatcher(res.model.id, {
+        kind: 'psd',
+        label: picked.handle.name,
+        handle: picked.handle,
+      });
+      setHistoryOpen(false);
+      const groupNote =
+        res.variantGroups.length > 0 ? `, ${res.variantGroups.length} nhóm biến thể` : '';
+      showToast(
+        `🟢 Đã nhập PSD + bật Live Hot-Reload (${res.layerCount} lớp${groupNote}) — Ctrl+S để cập nhật tức thì!`
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Không thể nhập file PSD.');
+    } finally {
+      setIsImporting(false);
+    }
+  }, [applyModelToStage, attachLiveWatcher, isImporting, refreshHistoryLists, showToast]);
+
+  const handleImportFolderLive = useCallback(async () => {
+    if (isImporting) return;
+    if (!supportsLiveDirectoryPicker()) {
+      folderInputRef.current?.click();
+      return;
+    }
+    try {
+      const dirHandle = await pickPngDirectoryWithHandle();
+      if (!dirHandle) return;
+      setIsImporting(true);
+      const res = await importPngFolderHandle(dirHandle);
+      await saveHistoryModel(res.model, 'imported');
+      await refreshHistoryLists();
+      applyModelToStage(res.model);
+      attachLiveWatcher(res.model.id, {
+        kind: 'png-folder',
+        label: dirHandle.name,
+        handle: dirHandle,
+      });
+      setHistoryOpen(false);
+      const groupNote =
+        res.variantGroups.length > 0 ? `, ${res.variantGroups.length} nhóm biến thể` : '';
+      showToast(
+        `🟢 Đã nhập thư mục "${dirHandle.name}" + bật Live Hot-Reload (${res.layerCount} lớp${groupNote})`
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Không thể nhập thư mục PNG.');
+    } finally {
+      setIsImporting(false);
+    }
+  }, [applyModelToStage, attachLiveWatcher, isImporting, refreshHistoryLists, showToast]);
+
+  const handleImportFolderFiles = useCallback(
+    async (files: FileList) => {
+      if (isImporting || files.length === 0) return;
+      setIsImporting(true);
+      try {
+        const res = await importPngFileList(files);
+        await saveHistoryModel(res.model, 'imported');
+        await refreshHistoryLists();
+        applyModelToStage(res.model);
+        setHistoryOpen(false);
+        const groupNote =
+          res.variantGroups.length > 0 ? `, ${res.variantGroups.length} nhóm biến thể` : '';
+        showToast(
+          `Đã nhập thư mục "${res.model.name}" (${res.layerCount} lớp${groupNote})`
+        );
+      } catch (err: any) {
+        showToast(err?.message || 'Không thể nhập thư mục ảnh PNG.');
+      } finally {
+        setIsImporting(false);
+      }
+    },
+    [applyModelToStage, isImporting, refreshHistoryLists, showToast]
   );
 
   const handleModelCreated = useCallback(
@@ -1956,7 +2713,7 @@ export default function App() {
   const handleQuickWorkspaceFile = useCallback(
     async (file: File, fallbackName?: string) => {
       const lower = file.name.toLowerCase();
-      if (lower.endsWith('.zip') || lower.endsWith('.json')) {
+      if (lower.endsWith('.psd') || lower.endsWith('.zip') || lower.endsWith('.json')) {
         await handleImportFile(file);
         return;
       }
@@ -2260,7 +3017,10 @@ export default function App() {
           <div className="relative" ref={langMenuRef}>
             <button
               type="button"
-              onClick={() => setLangMenuOpen((v) => !v)}
+              onClick={() => {
+                setFileMenuOpen(false);
+                setLangMenuOpen((v) => !v);
+              }}
               title={t('app.language')}
               aria-label={t('app.language')}
               data-testid="lang-switcher-btn"
@@ -2307,12 +3067,39 @@ export default function App() {
           <input
             ref={importInputRef}
             type="file"
-            accept=".zip,.json,application/zip,application/json"
+            accept=".psd,.zip,.json,application/zip,application/json"
             className="hidden"
             onChange={async (e) => {
               const f = e.target.files?.[0];
               e.target.value = '';
               if (f) await handleImportFile(f);
+            }}
+          />
+
+          <input
+            ref={psdInputRef}
+            type="file"
+            accept=".psd"
+            className="hidden"
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) await handleImportFile(f);
+            }}
+          />
+
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            webkitdirectory=""
+            className="hidden"
+            onChange={async (e) => {
+              const list = e.target.files;
+              if (list && list.length > 0) {
+                await handleImportFolderFiles(list);
+              }
+              e.target.value = '';
             }}
           />
 
@@ -2337,33 +3124,135 @@ export default function App() {
             )}
           </button>
 
-          <button
-            onClick={() => importInputRef.current?.click()}
-            disabled={isImporting}
-            title={t('header.importTitle')}
-            className="hidden md:inline-flex items-center gap-1 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#254EDB]/40 hover:text-[#254EDB] px-2 py-1.5 text-[11.5px] font-medium text-[#2A2825] whitespace-nowrap transition cursor-pointer disabled:opacity-50"
-          >
-            {isImporting ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <Upload className="w-3.5 h-3.5 shrink-0" />
-            )}
-            {t('header.import')}
-          </button>
+          {/* Unified File Menu: Import / Live PSD-Folder / Export ZIP / .komaproj */}
+          <div className="relative hidden sm:block" ref={fileMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setLangMenuOpen(false);
+                setFileMenuOpen((v) => !v);
+              }}
+              title="Nhập / Xuất nhân vật & Lưu gói dự án .komaproj.zip"
+              data-testid="header-file-menu-btn"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+                fileMenuOpen
+                  ? 'border-[#254EDB] bg-[#254EDB]/10 text-[#254EDB]'
+                  : 'border-[#E2DDD3] bg-white hover:border-[#254EDB]/40 hover:text-[#254EDB] text-[#2A2825]'
+              }`}
+            >
+              {isImporting || isExporting || isExportingProject ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[#254EDB]" />
+              ) : (
+                <Folder className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>Tệp</span>
+              <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
+            </button>
 
-          <button
-            onClick={handleExportZip}
-            disabled={isExporting}
-            title={t('header.exportTitle')}
-            className="hidden md:inline-flex items-center gap-1 rounded-lg border border-[#E2DDD3] bg-white hover:border-[#1A1917]/30 px-2 py-1.5 text-[11.5px] font-medium text-[#2A2825] whitespace-nowrap transition cursor-pointer disabled:opacity-50"
-          >
-            {isExporting ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <Download className="w-3.5 h-3.5 shrink-0" />
+            {fileMenuOpen && (
+              <div
+                data-testid="header-file-menu"
+                className="absolute right-0 mt-1.5 w-64 rounded-xl border border-[#DFD9CE] bg-white p-1.5 shadow-xl z-50 text-left"
+              >
+                <div className="px-2 pt-1 pb-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-[#8C867C]">
+                  Nhập dữ liệu
+                </div>
+                <button
+                  type="button"
+                  disabled={isImporting}
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    importInputRef.current?.click();
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#2A2825] hover:bg-[#F5F2EB] transition cursor-pointer disabled:opacity-50"
+                >
+                  {isImporting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[#254EDB]" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5 shrink-0 text-[#5C5750]" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate">{t('header.import')} (.zip / .komaproj / .psd)</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  disabled={isImporting}
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void handleImportPsdLive();
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#2A2825] hover:bg-[#F5F2EB] transition cursor-pointer disabled:opacity-50"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 shrink-0 text-[#254EDB]" />
+                  <div className="min-w-0">
+                    <div className="truncate">Nhập PSD (Live Reload)</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  disabled={isImporting}
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void handleImportFolderLive();
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#2A2825] hover:bg-[#F5F2EB] transition cursor-pointer disabled:opacity-50"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[#254EDB]" />
+                  <div className="min-w-0">
+                    <div className="truncate">Nhập Folder PNG (Live)</div>
+                  </div>
+                </button>
+
+                <div className="my-1 border-t border-[#ECE7DE]" />
+
+                <div className="px-2 pt-0.5 pb-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-[#8C867C]">
+                  Xuất & Lưu dự án
+                </div>
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void handleExportZip();
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#2A2825] hover:bg-[#F5F2EB] transition cursor-pointer disabled:opacity-50"
+                >
+                  {isExporting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[#254EDB]" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 shrink-0 text-[#5C5750]" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate">{t('header.export')} gói nhân vật (.zip)</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  disabled={isExportingProject}
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void handleExportProjectZip();
+                  }}
+                  className="w-full flex items-start gap-2 rounded-lg px-2 py-1.5 text-left bg-[#EEF2FD]/70 hover:bg-[#E0E7FF] transition cursor-pointer disabled:opacity-50 mt-0.5"
+                >
+                  {isExportingProject ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[#254EDB] mt-0.5" />
+                  ) : (
+                    <Package className="w-3.5 h-3.5 shrink-0 text-[#254EDB] mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-[11.5px] font-semibold text-[#254EDB] truncate">
+                      Lưu trọn gói (.komaproj.zip)
+                    </div>
+                    <div className="text-[9.5px] text-[#5D6B99] leading-tight">
+                      Model · Timeline · Audio · Pins · Biểu cảm
+                    </div>
+                  </div>
+                </button>
+              </div>
             )}
-            {t('header.export')}
-          </button>
+          </div>
 
           <button
             onClick={() => {
@@ -2427,6 +3316,9 @@ export default function App() {
               onSelectRigPin={setSelectedPinId}
               onUpdateRigPin={handleUpdateRigPin}
               onDeleteRigPin={handleDeleteRigPin}
+              parts={model.parts}
+              onMirrorDuplicatePin={handleMirrorDuplicatePin}
+              onKeyPinToTimeline={handleKeyPinToTimeline}
               onSaveMacro={handleSaveMacro}
               onInsertMacro={handleInsertMacro}
               onDeleteMacro={handleDeleteMacro}
@@ -2451,6 +3343,15 @@ onUpdatePartTint={handleUpdatePartTint}
                   onSelectPreset={handleSelectPreset}
                   onOpenHistory={() => setHistoryOpen(true)}
                   onQuickImport={() => importInputRef.current?.click()}
+                  onImportPsdLive={handleImportPsdLive}
+                  onImportFolderLive={handleImportFolderLive}
+                  liveLinkStatus={liveLinkStatus}
+                  onLiveReloadNow={handleLiveReloadNow}
+                  onToggleLiveWatch={handleToggleLiveWatch}
+                  onDisconnectLiveLink={() => disconnectLiveLink(false)}
+                  onSelectVariant={handleSelectVariant}
+                  onChangePartRole={handleChangePartRole}
+                  onReplacePartImage={handleReplacePartImage}
                 />
               )}
             />
@@ -2475,6 +3376,15 @@ onUpdatePartTint={handleUpdatePartTint}
               onSelectPreset={handleSelectPreset}
               onOpenHistory={() => setHistoryOpen(true)}
               onQuickImport={() => importInputRef.current?.click()}
+              onImportPsdLive={handleImportPsdLive}
+              onImportFolderLive={handleImportFolderLive}
+              liveLinkStatus={liveLinkStatus}
+              onLiveReloadNow={handleLiveReloadNow}
+              onToggleLiveWatch={handleToggleLiveWatch}
+              onDisconnectLiveLink={() => disconnectLiveLink(false)}
+              onSelectVariant={handleSelectVariant}
+              onChangePartRole={handleChangePartRole}
+              onReplacePartImage={handleReplacePartImage}
             />
           ))}
 
@@ -2514,6 +3424,9 @@ onUpdatePartTint={handleUpdatePartTint}
                   onSelectRigPin={setSelectedPinId}
                   onUpdateRigPin={handleUpdateRigPin}
                   onDeleteRigPin={handleDeleteRigPin}
+                  parts={model.parts}
+                  onMirrorDuplicatePin={handleMirrorDuplicatePin}
+                  onKeyPinToTimeline={handleKeyPinToTimeline}
                   onSaveMacro={handleSaveMacro}
                   onInsertMacro={handleInsertMacro}
                   onDeleteMacro={handleDeleteMacro}
@@ -2538,6 +3451,15 @@ onUpdatePartTint={handleUpdatePartTint}
                       onSelectPreset={handleSelectPreset}
                       onOpenHistory={() => setHistoryOpen(true)}
                       onQuickImport={() => importInputRef.current?.click()}
+                      onImportPsdLive={handleImportPsdLive}
+                      onImportFolderLive={handleImportFolderLive}
+                      liveLinkStatus={liveLinkStatus}
+                      onLiveReloadNow={handleLiveReloadNow}
+                      onToggleLiveWatch={handleToggleLiveWatch}
+                      onDisconnectLiveLink={() => disconnectLiveLink(false)}
+                      onSelectVariant={handleSelectVariant}
+                      onChangePartRole={handleChangePartRole}
+                      onReplacePartImage={handleReplacePartImage}
                     />
                   )}
                 />
@@ -2554,6 +3476,15 @@ onUpdatePartTint={handleUpdatePartTint}
                   onToggleBindParam={handleToggleBindParam}
                   animatedParamKeys={animatedParamKeys}
                   onQuickKeyParam={workspaceTab === 'timeline' ? handleQuickKeyParam : undefined}
+                  customExpressions={customExpressions}
+                  onApplyCustomExpression={handleApplyCustomExpression}
+                  onSaveCustomExpression={handleSaveCustomExpression}
+                  onClearCustomExpression={handleClearCustomExpression}
+                  onMirrorPose={handleMirrorPose}
+                  onCopyPose={handleCopyPose}
+                  onPastePose={handlePastePose}
+                  smartLinks={smartLinks}
+                  onChangeSmartLinks={handleChangeSmartLinks}
                 />
               </div>
 
@@ -2607,12 +3538,19 @@ onUpdatePartTint={handleUpdatePartTint}
                   onRedo={handleTimelineRedo}
                   onLoadAudioFile={handleLoadAudioFile}
                   onClearAudio={() => {
+                    loadedAudioFileRef.current = null;
                     audioPlayerRef.current.stop();
                     setAudioTrack(null);
                   }}
                   onAutoPopFromAudio={handleAutoPopFromAudio}
                   onChangeLayoutMode={handleChangeTimelineLayout}
                   onToggleExpand={() => setIsTimelineExpanded((v) => !v)}
+                  parts={model.parts}
+                  customPins={model.customPins || []}
+                  seamlessLoopExport={seamlessLoopExport}
+                  onToggleSeamlessLoopExport={() => setSeamlessLoopExport((v) => !v)}
+                  onCopyTimeline={handleCopyTimeline}
+                  onPasteTimeline={handlePasteTimeline}
                 />
               </div>
             </div>
@@ -2655,6 +3593,8 @@ onUpdatePartTint={handleUpdatePartTint}
               timelineActive={workspaceTab === 'timeline'}
               timelineParamsRef={timelineParamsRef}
               timelineVisibilityRef={timelineVisibilityRef}
+              timelinePinsRef={timelinePinsRef}
+              smartLinks={smartLinks}
               showRigPins={workspaceTab === 'timeline' && showRigPins}
               placingRigPin={workspaceTab === 'timeline' && placingRigPin}
               selectedPinId={selectedPinId}
@@ -2927,12 +3867,19 @@ onUpdatePartTint={handleUpdatePartTint}
                 onRedo={handleTimelineRedo}
                 onLoadAudioFile={handleLoadAudioFile}
                 onClearAudio={() => {
+                  loadedAudioFileRef.current = null;
                   audioPlayerRef.current.stop();
                   setAudioTrack(null);
                 }}
                 onAutoPopFromAudio={handleAutoPopFromAudio}
                 onChangeLayoutMode={handleChangeTimelineLayout}
                 onToggleExpand={() => setIsTimelineExpanded((v) => !v)}
+                parts={model.parts}
+                customPins={model.customPins || []}
+                seamlessLoopExport={seamlessLoopExport}
+                onToggleSeamlessLoopExport={() => setSeamlessLoopExport((v) => !v)}
+                onCopyTimeline={handleCopyTimeline}
+                onPasteTimeline={handlePasteTimeline}
               />
             </div>
           )}
@@ -3083,6 +4030,15 @@ onUpdatePartTint={handleUpdatePartTint}
             enableDragToTimeline={workspaceTab === 'timeline'}
             showCameraSection={workspaceTab === 'timeline'}
             onToggleBindParam={workspaceTab === 'timeline' ? handleToggleBindParam : undefined}
+            customExpressions={customExpressions}
+            onApplyCustomExpression={handleApplyCustomExpression}
+            onSaveCustomExpression={handleSaveCustomExpression}
+            onClearCustomExpression={handleClearCustomExpression}
+            onMirrorPose={handleMirrorPose}
+            onCopyPose={handleCopyPose}
+            onPastePose={handlePastePose}
+            smartLinks={smartLinks}
+            onChangeSmartLinks={handleChangeSmartLinks}
           />
         )}
       </div>
@@ -3134,6 +4090,21 @@ onUpdatePartTint={handleUpdatePartTint}
                 setMobileSheet('none');
                 importInputRef.current?.click();
               }}
+              onImportPsdLive={() => {
+                setMobileSheet('none');
+                void handleImportPsdLive();
+              }}
+              onImportFolderLive={() => {
+                setMobileSheet('none');
+                void handleImportFolderLive();
+              }}
+              liveLinkStatus={liveLinkStatus}
+              onLiveReloadNow={handleLiveReloadNow}
+              onToggleLiveWatch={handleToggleLiveWatch}
+              onDisconnectLiveLink={() => disconnectLiveLink(false)}
+              onSelectVariant={handleSelectVariant}
+              onChangePartRole={handleChangePartRole}
+              onReplacePartImage={handleReplacePartImage}
               onClose={() => setMobileSheet('none')}
             />
           </div>
@@ -3170,6 +4141,15 @@ onUpdatePartTint={handleUpdatePartTint}
               onToggleBindParam={workspaceTab === 'timeline' ? handleToggleBindParam : undefined}
               animatedParamKeys={animatedParamKeys}
               onQuickKeyParam={workspaceTab === 'timeline' ? handleQuickKeyParam : undefined}
+              customExpressions={customExpressions}
+              onApplyCustomExpression={handleApplyCustomExpression}
+              onSaveCustomExpression={handleSaveCustomExpression}
+              onClearCustomExpression={handleClearCustomExpression}
+              onMirrorPose={handleMirrorPose}
+              onCopyPose={handleCopyPose}
+              onPastePose={handlePastePose}
+              smartLinks={smartLinks}
+              onChangeSmartLinks={handleChangeSmartLinks}
               onClose={() => setMobileSheet('none')}
             />
           </div>
@@ -3312,6 +4292,22 @@ onUpdatePartTint={handleUpdatePartTint}
                     {t('header.export')}
                   </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileSheet('none');
+                    void handleExportProjectZip();
+                  }}
+                  disabled={isExportingProject}
+                  className="mt-2 w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#254EDB]/30 bg-[#EEF2FD] hover:bg-[#E0E7FF] py-2 text-xs font-semibold text-[#254EDB] cursor-pointer disabled:opacity-50"
+                >
+                  {isExportingProject ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Package className="w-3.5 h-3.5" />
+                  )}
+                  <span>Lưu trọn gói (.komaproj.zip)</span>
+                </button>
               </div>
             </div>
           </div>

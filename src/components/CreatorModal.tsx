@@ -177,7 +177,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
   const handleFile = useCallback(
     (file: File, fallbackName?: string) => {
       const lower = file.name.toLowerCase();
-      if ((lower.endsWith('.zip') || lower.endsWith('.json')) && onImportBundleFile) {
+      if ((lower.endsWith('.psd') || lower.endsWith('.zip') || lower.endsWith('.json')) && onImportBundleFile) {
         onImportBundleFile(file).then(() => onClose()).catch((err: any) => {
           setErrorMsg(err?.message || t('creator.errImportFailed'));
         });
@@ -817,7 +817,7 @@ export const CreatorModal: React.FC<CreatorModalProps> = ({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,.zip,.json"
+                    accept="image/png,image/jpeg,image/webp,.psd,.zip,.json"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];

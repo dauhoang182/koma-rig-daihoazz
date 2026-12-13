@@ -340,7 +340,7 @@ function computeTightRecordingLayout(
  * frame looks rich, full, and intentional instead of a flat empty void.
  * Chroma mode stays 100% pure solid #00D62B green for effortless video keying.
  */
-function createStyledBackdropCanvas(
+export function createStyledBackdropCanvas(
   w: number,
   h: number,
   background: StageBackground
@@ -680,7 +680,7 @@ export function supportsDirectoryExport(): boolean {
   return typeof window !== 'undefined' && typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function';
 }
 
-function resolveOfflineLayout(
+export function resolveOfflineLayout(
   webglCanvas: HTMLCanvasElement,
   model: AvatarModel,
   camera: CameraTransform,
@@ -704,6 +704,30 @@ function resolveOfflineLayout(
 }
 
 /**
+ * Silently pre-warms physics (hair, skirt, bust, springs) across the tail window
+ * of the loop so frame 0 begins with continuous periodic velocity and angle.
+ */
+export function runSeamlessLoopWarmUp(
+  durationSec: number,
+  fps: number,
+  renderAtTime: (timeSec: number, dt: number) => void,
+  resetBeforeRender?: () => void
+): void {
+  resetBeforeRender?.();
+  const safeFps = Math.max(1, fps);
+  const dt = 1 / safeFps;
+  const warmDur = Math.min(Math.max(0, durationSec), 2.0);
+  const steps = Math.max(0, Math.round(warmDur * safeFps));
+  if (steps <= 0) return;
+
+  const startT = Math.max(0, durationSec - warmDur);
+  for (let i = 0; i < steps; i++) {
+    const t = Math.min(durationSec, startT + i * dt);
+    renderAtTime(t, dt);
+  }
+}
+
+/**
  * Deterministic offline 60fps PNG Sequence exporter (transparent alpha or styled backdrop).
  * Steps the timeline frame-by-frame with zero dropped frames for After Effects / Premiere.
  */
@@ -717,6 +741,7 @@ export async function exportPngSequenceZip(
     fps: number;
     durationSec: number;
     framing?: RecordingFramingMode;
+    seamlessLoop?: boolean;
     renderAtTime: (timeSec: number, dt: number) => void;
     resetBeforeRender?: () => void;
     onProgress?: (frame: number, total: number) => void;
@@ -735,6 +760,9 @@ export async function exportPngSequenceZip(
     options.renderAtTime,
     options.resetBeforeRender
   );
+  if (options.seamlessLoop) {
+    runSeamlessLoopWarmUp(options.durationSec, fps, options.renderAtTime, options.resetBeforeRender);
+  }
   const outCanvas = document.createElement('canvas');
   outCanvas.width = layout.outW;
   outCanvas.height = layout.outH;
@@ -797,6 +825,7 @@ export async function exportPngSequenceToDirectory(
     fps: number;
     durationSec: number;
     framing?: RecordingFramingMode;
+    seamlessLoop?: boolean;
     folderPrefix?: string;
     renderAtTime: (timeSec: number, dt: number) => void;
     resetBeforeRender?: () => void;
@@ -844,6 +873,9 @@ export async function exportPngSequenceToDirectory(
     options.renderAtTime,
     options.resetBeforeRender
   );
+  if (options.seamlessLoop) {
+    runSeamlessLoopWarmUp(options.durationSec, fps, options.renderAtTime, options.resetBeforeRender);
+  }
   const outCanvas = document.createElement('canvas');
   outCanvas.width = layout.outW;
   outCanvas.height = layout.outH;
