@@ -28,23 +28,27 @@ export function useTimelineUndoHistory() {
     setUndoRedoState({ canUndo: true, canRedo: false });
   }, []);
 
+  const commitTimelineUndoSnapshot = useCallback((snapshot: TimelineProject) => {
+    undoStackRef.current = [...undoStackRef.current.slice(-39), snapshot];
+    redoStackRef.current = [];
+    lastUndoPushRef.current = performance.now();
+    setUndoRedoState({ canUndo: true, canRedo: false });
+  }, []);
+
   const updateTimelineProject = useCallback(
     (updater: (prev: TimelineProject) => TimelineProject, opts?: { recordHistory?: boolean }) => {
       const recordHistory = opts?.recordHistory !== false;
-      setTimelineProject((prev) => {
-        const next = updater(prev);
-        if (next === prev) return prev;
-        if (recordHistory) {
-          const now = performance.now();
-          if (now - lastUndoPushRef.current > 350) {
-            undoStackRef.current = [...undoStackRef.current.slice(-39), prev];
-            redoStackRef.current = [];
-            lastUndoPushRef.current = now;
-            setUndoRedoState({ canUndo: true, canRedo: false });
-          }
-        }
-        return next;
-      });
+      const prev = timelineProjectRef.current;
+      const next = updater(prev);
+      if (next === prev) return;
+      timelineProjectRef.current = next;
+      if (recordHistory) {
+        undoStackRef.current = [...undoStackRef.current.slice(-39), prev];
+        redoStackRef.current = [];
+        lastUndoPushRef.current = performance.now();
+        setUndoRedoState({ canUndo: true, canRedo: false });
+      }
+      setTimelineProject(next);
     },
     []
   );
@@ -53,8 +57,10 @@ export function useTimelineUndoHistory() {
     const stack = undoStackRef.current;
     if (stack.length === 0) return;
     const prev = stack[stack.length - 1];
+    const current = timelineProjectRef.current;
     undoStackRef.current = stack.slice(0, -1);
-    redoStackRef.current = [...redoStackRef.current.slice(-39), timelineProjectRef.current];
+    redoStackRef.current = [...redoStackRef.current.slice(-39), current];
+    timelineProjectRef.current = prev;
     setTimelineProject(prev);
     setUndoRedoState({ canUndo: undoStackRef.current.length > 0, canRedo: true });
   }, []);
@@ -63,14 +69,18 @@ export function useTimelineUndoHistory() {
     const stack = redoStackRef.current;
     if (stack.length === 0) return;
     const next = stack[stack.length - 1];
+    const current = timelineProjectRef.current;
     redoStackRef.current = stack.slice(0, -1);
-    undoStackRef.current = [...undoStackRef.current.slice(-39), timelineProjectRef.current];
+    undoStackRef.current = [...undoStackRef.current.slice(-39), current];
+    timelineProjectRef.current = next;
     setTimelineProject(next);
     setUndoRedoState({ canUndo: true, canRedo: redoStackRef.current.length > 0 });
   }, []);
 
   const resetTimelineProject = useCallback((nextProject?: TimelineProject) => {
-    setTimelineProject(nextProject ?? createDefaultTimeline());
+    const resolved = nextProject ?? createDefaultTimeline();
+    timelineProjectRef.current = resolved;
+    setTimelineProject(resolved);
     undoStackRef.current = [];
     redoStackRef.current = [];
     setUndoRedoState({ canUndo: false, canRedo: false });
@@ -84,6 +94,7 @@ export function useTimelineUndoHistory() {
     redoStackRef,
     undoRedoState,
     pushTimelineUndoSnapshot,
+    commitTimelineUndoSnapshot,
     updateTimelineProject,
     handleTimelineUndo,
     handleTimelineRedo,

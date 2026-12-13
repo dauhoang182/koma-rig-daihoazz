@@ -29,6 +29,18 @@ import {
   FileCode2,
   FolderOpen,
   Folder,
+  LayoutGrid,
+  GripHorizontal,
+  ArrowLeftRight,
+  PanelLeftClose,
+  PanelRightClose,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Maximize2,
+  Sun,
+  Moon,
+  HelpCircle,
+  Rocket,
 } from 'lucide-react';
 import {
   DEFAULT_POST_FX,
@@ -75,6 +87,11 @@ import { ParamSidebar } from './components/ParamSidebar';
 import { CreatorModal } from './components/CreatorModal';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { AudioTrimModal, type AudioTrimConfirmPayload } from './components/AudioTrimModal';
+import { HelpShortcutsModal } from './components/HelpShortcutsModal';
+import { AnimeLabPanel } from './components/AnimeLabPanel';
+import { DeepInspectorPanel, type AudioTrackClipConfig } from './components/DeepInspectorPanel';
+import { DeliverWorkspace } from './components/DeliverWorkspace';
 import {
   TimelinePanel,
   type TimelineExportMode,
@@ -142,6 +159,14 @@ import { importPsdFile } from './utils/psdImporter';
 import { saveCustomExpressions } from './utils/poseAndExpressionUtils';
 import { saveSmartLinks } from './utils/smartLinks';
 import { useTimelineUndoHistory } from './hooks/useTimelineUndoHistory';
+import {
+  DOCK_PANEL_MIME,
+  DOCK_TAB_MIME,
+  useWorkspaceDockLayout,
+  type DockToolTabId,
+  type SplitterKind,
+  type WorkspacePanelId,
+} from './hooks/useWorkspaceDockLayout';
 import { useRigPinsAndPoses } from './hooks/useRigPinsAndPoses';
 import { useLiveSourceReload } from './hooks/useLiveSourceReload';
 import {
@@ -235,6 +260,7 @@ export default function App() {
   const [activeMotion, setActiveMotion] = useState<{ id: MotionId; startedAt: number } | null>(null);
   const [fps, setFps] = useState<number>(60);
   const [highlightedPartId, setHighlightedPartId] = useState<string | null>(null);
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [resetCameraTrigger, setResetCameraTrigger] = useState(0);
 
   const [settings, setSettings] = useState<ViewerSettings>({
@@ -307,13 +333,45 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [isExportingAll, setIsExportingAll] = useState(false);
 
-  // Dedicated Timeline Workspace Tab & 60fps Ref-driven Playback
-  const [workspaceTab, setWorkspaceTab] = useState<'studio' | 'timeline'>('studio');
+  // Dedicated Workspace Tabs (Studio | Timeline | Deliver/Export) & 60fps Ref-driven Playback
+  const [workspaceTab, setWorkspaceTab] = useState<'studio' | 'timeline' | 'deliver'>('studio');
+  const isTimelineContext = workspaceTab === 'timeline' || workspaceTab === 'deliver';
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = localStorage.getItem('komarig_theme_v1');
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch {
+      // ignore
+    }
+    return 'dark';
+  });
+  const [draggingDockTab, setDraggingDockTab] = useState<DockToolTabId | null>(null);
+  const [helpOpen, setHelpOpen] = useState<boolean>(false);
+  const [audioConfig, setAudioConfig] = useState<AudioTrackClipConfig>({
+    startSec: 0,
+    volume: 1,
+    fadeInSec: 0,
+    fadeOutSec: 0,
+    muted: false,
+  });
+  const audioConfigRef = useRef<AudioTrackClipConfig>(audioConfig);
+  audioConfigRef.current = audioConfig;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem('komarig_theme_v1', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
   const {
     timelineProject,
+    setTimelineProject,
     timelineProjectRef,
     undoRedoState,
     pushTimelineUndoSnapshot,
+    commitTimelineUndoSnapshot,
     updateTimelineProject,
     handleTimelineUndo,
     handleTimelineRedo,
@@ -348,50 +406,62 @@ export default function App() {
   const [isDesktopLg, setIsDesktopLg] = useState<boolean>(() =>
     typeof window === 'undefined' ? true : window.matchMedia('(min-width: 1024px)').matches
   );
+  const [isNarrowTwoPanel, setIsNarrowTwoPanel] = useState<boolean>(() =>
+    typeof window === 'undefined' ? false : window.innerWidth >= 1024 && window.innerWidth < 1220
+  );
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
+    const mqNarrow = window.matchMedia('(min-width: 1024px) and (max-width: 1219px)');
     const onChange = (e: MediaQueryListEvent) => setIsDesktopLg(e.matches);
+    const onChangeNarrow = (e: MediaQueryListEvent) => setIsNarrowTwoPanel(e.matches);
     setIsDesktopLg(mq.matches);
+    setIsNarrowTwoPanel(mqNarrow.matches);
     mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    mqNarrow.addEventListener('change', onChangeNarrow);
+    return () => {
+      mq.removeEventListener('change', onChange);
+      mqNarrow.removeEventListener('change', onChangeNarrow);
+    };
   }, []);
   const [snapSec, setSnapSec] = useState<number>(0.05);
-  const [autoCreateClip, setAutoCreateClip] = useState<boolean>(true);
+  const [autoCreateClip, setAutoCreateClip] = useState<boolean>(false);
+  const [previewParams, setPreviewParams] = useState<Partial<RigParams>>({});
+  const previewParamsRef = useRef<Partial<RigParams>>({});
+  previewParamsRef.current = previewParams;
+  const activeSliderDragRef = useRef<{
+    key: keyof RigParams;
+    initialParams: RigParams;
+    initialPreview: Partial<RigParams>;
+    initialTimeline: TimelineProject;
+    timelineMutated: boolean;
+    cancelled: boolean;
+  } | null>(null);
+  const paramUndoStackRef = useRef<
+    Array<{ params: RigParams; preview: Partial<RigParams> }>
+  >([]);
   const [audioTrack, setAudioTrack] = useState<LoadedAudioTrack | null>(null);
+  const [pendingAudioTrim, setPendingAudioTrim] = useState<{
+    file: File;
+    loaded: LoadedAudioTrack;
+  } | null>(null);
   const [macros, setMacros] = useState<SavedTimelineMacro[]>(() => loadTimelineMacros());
   const [showRigPins, setShowRigPins] = useState<boolean>(false);
   const [placingRigPin, setPlacingRigPin] = useState<boolean>(false);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
 
-  // Portrait-optimized Resizable Timeline Workspace State
+  // Decoupled Full-Width Bottom Timeline ('classic') is the default NLE standard; Portrait Split remains available
   const [timelineLayout, setTimelineLayout] = useState<TimelineLayoutMode>(() => {
     try {
-      const saved = localStorage.getItem('komarig_tl_layout_v2') as TimelineLayoutMode | null;
+      const saved = localStorage.getItem('komarig_tl_layout_v3') as TimelineLayoutMode | null;
       if (saved === 'portrait-right' || saved === 'portrait-left' || saved === 'classic') return saved;
     } catch {
       // ignore
     }
-    return 'portrait-right';
-  });
-  const [timelineSplitPct, setTimelineSplitPct] = useState<number>(() => {
-    try {
-      const v = parseFloat(localStorage.getItem('komarig_tl_split_v2') || '');
-      if (v >= 32 && v <= 72) return v;
-    } catch {
-      // ignore
-    }
-    return 56;
-  });
-  const [timelineHeightPx, setTimelineHeightPx] = useState<number>(() => {
-    try {
-      const v = parseFloat(localStorage.getItem('komarig_tl_height_v2') || '');
-      if (v >= 180 && v <= 560) return v;
-    } catch {
-      // ignore
-    }
-    return 256;
+    return 'classic';
   });
   const [isTimelineExpanded, setIsTimelineExpanded] = useState<boolean>(false);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState<boolean>(false);
+  const layoutMenuRef = useRef<HTMLDivElement | null>(null);
 
   const timelineParamsRef = useRef<RigParams | null>({ ...DEFAULT_RIG_PARAMS });
   const timelineVisibilityRef = useRef<Record<string, boolean> | null>(null);
@@ -423,13 +493,26 @@ export default function App() {
   const timecodeTextRef = useRef<HTMLSpanElement | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const workspaceContainerRef = useRef<HTMLDivElement | null>(null);
-  const splitterDragRef = useRef<{ kind: 'v' | 'h'; startPos: number; origVal: number } | null>(null);
+  const {
+    dock,
+    draggingDockPanel,
+    setDraggingDockPanel,
+    dockHoverZone,
+    setDockHoverZone,
+    startSplitterDrag,
+    swapColumns,
+    swapSidebars,
+    toggleCollapse,
+    toggleStageFocus,
+    togglePortraitSwapTop,
+    setActiveGroupTab,
+    moveTabToGroup,
+    autoFitLayout,
+    resetLayout,
+    resetSplitterToAutoFit,
+  } = useWorkspaceDockLayout(workspaceContainerRef);
   const timelineLayoutRef = useRef<TimelineLayoutMode>(timelineLayout);
   timelineLayoutRef.current = timelineLayout;
-  const timelineSplitPctRef = useRef<number>(timelineSplitPct);
-  timelineSplitPctRef.current = timelineSplitPct;
-  const timelineHeightPxRef = useRef<number>(timelineHeightPx);
-  timelineHeightPxRef.current = timelineHeightPx;
   const timelineTimeRef = useRef<number>(0);
   const selectedTrackIdRef = useRef<string>(selectedTrackId);
   selectedTrackIdRef.current = selectedTrackId;
@@ -467,7 +550,7 @@ export default function App() {
 
   // Re-evaluate timeline into ref whenever project, seek time, or base params change
   useEffect(() => {
-    if (workspaceTab !== 'timeline') return;
+    if (!isTimelineContext) return;
     if (!timelineParamsRef.current) timelineParamsRef.current = { ...DEFAULT_RIG_PARAMS };
     evaluateTimeline(
       timelineProject,
@@ -475,7 +558,20 @@ export default function App() {
       getTimelineBase(),
       timelineParamsRef.current
     );
+    const previewKeys = Object.keys(previewParams) as Array<keyof RigParams>;
+    if (previewKeys.length > 0 && timelineParamsRef.current) {
+      for (const pk of previewKeys) {
+        const pv = previewParams[pk];
+        if (pv !== undefined) {
+          timelineParamsRef.current[pk] = pv;
+        }
+      }
+    }
     timelineVisibilityRef.current = evaluateTimelineVisibility(
+      timelineProject,
+      timelineTimeRef.current
+    );
+    timelineZOverridesRef.current = evaluateTimelineZOverrides(
       timelineProject,
       timelineTimeRef.current
     );
@@ -492,57 +588,19 @@ export default function App() {
     if (timecodeTextRef.current) {
       timecodeTextRef.current.textContent = `${timelineTimeRef.current.toFixed(2)}s`;
     }
-  }, [workspaceTab, timelineProject, timelineTime, params, getTimelineBase]);
+  }, [workspaceTab, timelineProject, timelineTime, params, previewParams, model.customPins, getTimelineBase]);
 
-  // Smooth rAF-throttled Workspace Splitters (zero listener re-binding during drag)
+  // Close Layout popover on outside click
   useEffect(() => {
-    let rafId = 0;
-    let latestE: PointerEvent | null = null;
-    const flush = () => {
-      rafId = 0;
-      const d = splitterDragRef.current;
-      const e = latestE;
-      if (!d || !e) return;
-      if (d.kind === 'v' && workspaceContainerRef.current) {
-        const rect = workspaceContainerRef.current.getBoundingClientRect();
-        const deltaPct = ((e.clientX - d.startPos) / Math.max(1, rect.width)) * 100;
-        const signed = timelineLayoutRef.current === 'portrait-left' ? -deltaPct : deltaPct;
-        const next = Math.max(34, Math.min(72, d.origVal + signed));
-        const rounded = Number(next.toFixed(1));
-        timelineSplitPctRef.current = rounded;
-        setTimelineSplitPct(rounded);
-      } else if (d.kind === 'h') {
-        const deltaY = d.startPos - e.clientY;
-        const next = Math.max(175, Math.min(560, Math.round(d.origVal + deltaY)));
-        timelineHeightPxRef.current = next;
-        setTimelineHeightPx(next);
+    if (!layoutMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (layoutMenuRef.current && !layoutMenuRef.current.contains(e.target as Node)) {
+        setLayoutMenuOpen(false);
       }
     };
-    const onMove = (e: PointerEvent) => {
-      if (!splitterDragRef.current) return;
-      latestE = e;
-      if (!rafId) rafId = requestAnimationFrame(flush);
-    };
-    const onUp = () => {
-      if (splitterDragRef.current) {
-        try {
-          localStorage.setItem('komarig_tl_split_v2', String(timelineSplitPctRef.current));
-          localStorage.setItem('komarig_tl_height_v2', String(timelineHeightPxRef.current));
-        } catch {
-          // ignore
-        }
-      }
-      splitterDragRef.current = null;
-      latestE = null;
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      if (rafId) cancelAnimationFrame(rafId);
-    };
-  }, []);
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [layoutMenuOpen]);
 
   const handleChangeExportFraming = useCallback((mode: RecordingFramingMode) => {
     setExportFraming(mode);
@@ -565,7 +623,7 @@ export default function App() {
   const handleChangeTimelineLayout = useCallback((mode: TimelineLayoutMode) => {
     setTimelineLayout(mode);
     try {
-      localStorage.setItem('komarig_tl_layout_v2', mode);
+      localStorage.setItem('komarig_tl_layout_v3', mode);
     } catch {
       // ignore
     }
@@ -581,6 +639,7 @@ export default function App() {
   modelRef.current = model;
   const autoSaveTimerRef = useRef<number | null>(null);
   const dragDepthRef = useRef(0);
+  const internalDragActiveRef = useRef(false);
   const lastUserActivityAtRef = useRef<number>(0);
   const lastPointerXYRef = useRef({ x: -9999, y: -9999 });
   const autoSelectedExprRef = useRef<boolean>(false);
@@ -766,13 +825,57 @@ export default function App() {
     }));
   }, []);
 
+  const handleParamDragStart = useCallback((key: keyof RigParams) => {
+    activeSliderDragRef.current = {
+      key,
+      initialParams: { ...paramsRef.current },
+      initialPreview: { ...previewParamsRef.current },
+      initialTimeline: timelineProjectRef.current,
+      timelineMutated: false,
+      cancelled: false,
+    };
+  }, [timelineProjectRef]);
+
+  const handleParamDragEnd = useCallback((key: keyof RigParams) => {
+    const drag = activeSliderDragRef.current;
+    activeSliderDragRef.current = null;
+    if (!drag || drag.cancelled) return;
+    if (drag.timelineMutated) {
+      if (timelineProjectRef.current !== drag.initialTimeline) {
+        commitTimelineUndoSnapshot(drag.initialTimeline);
+        paramUndoStackRef.current = [];
+      }
+      return;
+    }
+    const changed =
+      paramsRef.current[key] !== drag.initialParams[key] ||
+      previewParamsRef.current[key] !== drag.initialPreview[key];
+    if (changed) {
+      paramUndoStackRef.current = [
+        ...paramUndoStackRef.current.slice(-39),
+        { params: drag.initialParams, preview: drag.initialPreview },
+      ];
+    }
+  }, [commitTimelineUndoSnapshot, timelineProjectRef]);
+
   const handleParamChange = useCallback(<K extends keyof RigParams>(key: K, value: RigParams[K]) => {
+    // Ignore jitter after Ctrl+Z cancelled an active slider drag before mouse release
+    if (activeSliderDragRef.current?.cancelled) return;
+
     lastUserActivityAtRef.current = performance.now() + 3000;
     autoSelectedExprRef.current = false;
     setIdleActCombo(null);
 
     if (workspaceTab === 'timeline') {
-      // If a clip is selected, edit THAT clip's parameter directly (never double-applying to base pose!)
+      // Preview-only by default: dragging a setting slider only previews live on stage
+      // without polluting Base Pose (`params`). Commit to track via drag-drop or double-click.
+      if (!autoCreateClip) {
+        setPreviewParams((prev) => ({ ...prev, [key]: value }));
+        return;
+      }
+
+      // Auto-Clip mode (explicitly enabled): edit selected clip or auto-create clip at playhead
+      const isDraggingSlider = Boolean(activeSliderDragRef.current);
       if (selectedClipId) {
         let clipMid: number | null = null;
         let playheadOutside = false;
@@ -786,15 +889,19 @@ export default function App() {
             break;
           }
         }
-        updateTimelineProject((prev) => ({
-          ...prev,
-          tracks: prev.tracks.map((tr) => ({
-            ...tr,
-            clips: tr.clips.map((c) =>
-              c.id === selectedClipId ? { ...c, params: { ...c.params, [key]: value } } : c
-            ),
-          })),
-        }));
+        if (activeSliderDragRef.current) activeSliderDragRef.current.timelineMutated = true;
+        updateTimelineProject(
+          (prev) => ({
+            ...prev,
+            tracks: prev.tracks.map((tr) => ({
+              ...tr,
+              clips: tr.clips.map((c) =>
+                c.id === selectedClipId ? { ...c, params: { ...c.params, [key]: value } } : c
+              ),
+            })),
+          }),
+          { recordHistory: !isDraggingSlider }
+        );
         if (playheadOutside && clipMid !== null) {
           timelineTimeRef.current = clipMid;
           setTimelineTime(clipMid);
@@ -802,38 +909,39 @@ export default function App() {
         return;
       }
 
-      // If no clip selected & Auto-Clip is enabled, auto-create a clip right at current playhead!
-      if (autoCreateClip) {
-        const tNow = timelineTimeRef.current;
-        const dur = timelineProjectRef.current.durationSec;
-        const startSec = Math.max(0, Math.min(dur - 0.15, tNow));
-        const endSec = Math.min(dur, startSec + 0.6);
-        const newClip: TimelineClip = {
-          ...createEmptyClip(startSec, endSec - startSec),
-          label: PARAM_META[key].short,
-          params: { [key]: value },
-        };
-        const targetTrackId =
-          timelineProjectRef.current.tracks.find((t) => t.id === selectedTrackIdRef.current && !t.locked)?.id ||
-          timelineProjectRef.current.tracks.find((t) => !t.locked)?.id;
-        if (targetTrackId) {
-          updateTimelineProject((prev) => ({
+      const tNow = timelineTimeRef.current;
+      const dur = timelineProjectRef.current.durationSec;
+      const startSec = Math.max(0, Math.min(dur - 0.15, tNow));
+      const endSec = Math.min(dur, startSec + 0.6);
+      const newClip: TimelineClip = {
+        ...createEmptyClip(startSec, endSec - startSec),
+        label: PARAM_META[key].short,
+        params: { [key]: value },
+      };
+      const targetTrackId =
+        timelineProjectRef.current.tracks.find((t) => t.id === selectedTrackIdRef.current && !t.locked)?.id ||
+        timelineProjectRef.current.tracks.find((t) => !t.locked)?.id;
+      if (targetTrackId) {
+        if (activeSliderDragRef.current) activeSliderDragRef.current.timelineMutated = true;
+        updateTimelineProject(
+          (prev) => ({
             ...prev,
             tracks: prev.tracks.map((tr) =>
               tr.id === targetTrackId ? { ...tr, clips: [...tr.clips, newClip] } : tr
             ),
-          }));
-          setSelectedClipId(newClip.id);
-          const mid = Number(((newClip.startSec + newClip.endSec) * 0.5).toFixed(2));
-          timelineTimeRef.current = mid;
-          setTimelineTime(mid);
-          return;
-        }
+          }),
+          { recordHistory: !isDraggingSlider }
+        );
+        setSelectedClipId(newClip.id);
+        const mid = Number(((newClip.startSec + newClip.endSec) * 0.5).toFixed(2));
+        timelineTimeRef.current = mid;
+        setTimelineTime(mid);
+        return;
       }
     }
 
     setParams((prev) => ({ ...prev, [key]: value }));
-  }, [workspaceTab, selectedClipId, autoCreateClip, updateTimelineProject]);
+  }, [workspaceTab, selectedClipId, autoCreateClip, updateTimelineProject, timelineProjectRef]);
 
   const handleExpressionClick = useCallback(
     (exprId: ExpressionId) => {
@@ -857,6 +965,8 @@ export default function App() {
     setActiveExpression('normal');
     setActiveMotion(null);
     setParams({ ...DEFAULT_RIG_PARAMS });
+    setPreviewParams({});
+    paramUndoStackRef.current = [];
     showToast(t('toast.paramsReset'));
   }, [showToast, t]);
 
@@ -1159,24 +1269,31 @@ export default function App() {
 
   // 60fps zero-re-render Timeline playback loop (+ synced Web Audio!)
   useEffect(() => {
-    if (workspaceTab !== 'timeline' || !timelinePlaying) {
+    if (!isTimelineContext || !timelinePlaying) {
       audioPlayerRef.current.stop();
+      if (isTimelineContext) {
+        setTimelineTime(timelineTimeRef.current);
+      }
       return;
     }
     let rafId = 0;
     let lastTs = performance.now();
 
     const initProj = timelineProjectRef.current;
-    if (!isTimelineRecordingRef.current && initProj.workArea?.enabled) {
-      const waStart = Math.max(0, Math.min(initProj.durationSec - 0.1, initProj.workArea.startSec));
-      const waEnd = Math.max(waStart + 0.1, Math.min(initProj.durationSec, initProj.workArea.endSec));
-      if (timelineTimeRef.current < waStart || timelineTimeRef.current >= waEnd - 0.01) {
-        timelineTimeRef.current = waStart;
+    if (!isTimelineRecordingRef.current) {
+      if (initProj.workArea?.enabled) {
+        const waStart = Math.max(0, Math.min(initProj.durationSec - 0.1, initProj.workArea.startSec));
+        const waEnd = Math.max(waStart + 0.1, Math.min(initProj.durationSec, initProj.workArea.endSec));
+        if (timelineTimeRef.current < waStart || timelineTimeRef.current >= waEnd - 0.01) {
+          timelineTimeRef.current = waStart;
+        }
+      } else if (timelineTimeRef.current >= initProj.durationSec - 0.02) {
+        timelineTimeRef.current = 0;
       }
     }
 
     if (audioTrackRef.current && !isTimelineRecordingRef.current) {
-      audioPlayerRef.current.start(audioTrackRef.current.buffer, timelineTimeRef.current, false);
+      audioPlayerRef.current.start(audioTrackRef.current.buffer, timelineTimeRef.current, false, audioConfigRef.current);
     }
 
     const step = (now: number) => {
@@ -1201,7 +1318,7 @@ export default function App() {
           const span = Math.max(0.1, loopEnd - loopStart);
           nextT = loopStart + ((nextT - loopStart) % span);
           if (audioTrackRef.current) {
-            audioPlayerRef.current.start(audioTrackRef.current.buffer, nextT, false);
+            audioPlayerRef.current.start(audioTrackRef.current.buffer, nextT, false, audioConfigRef.current);
           }
         } else {
           timelineTimeRef.current = loopEnd;
@@ -1265,9 +1382,18 @@ export default function App() {
   }, [workspaceTab, onionSkin, timelineProject, getTimelineBase, refreshOnionSkinGhosts]);
 
   const handleTimelineSeek = useCallback((tSec: number) => {
+    // NLE standard: manual playhead scrub / seek pauses active playback immediately
+    if (timelinePlayingRef.current && !isTimelineRecordingRef.current) {
+      timelinePlayingRef.current = false;
+      audioPlayerRef.current.stop();
+      setTimelinePlaying(false);
+    }
     const clamped = Math.max(0, Math.min(timelineProjectRef.current.durationSec, tSec));
     timelineTimeRef.current = clamped;
     setTimelineTime(clamped);
+    if (Object.keys(previewParamsRef.current).length > 0) {
+      setPreviewParams({});
+    }
     if (!timelineParamsRef.current) timelineParamsRef.current = { ...DEFAULT_RIG_PARAMS };
     const tlBase = getTimelineBase();
     evaluateTimelineParamsAtRef.current = (tSec: number) =>
@@ -1287,9 +1413,6 @@ export default function App() {
     }
     if (timecodeTextRef.current) {
       timecodeTextRef.current.textContent = `${clamped.toFixed(2)}s`;
-    }
-    if (timelinePlayingRef.current && !isTimelineRecordingRef.current && audioTrackRef.current) {
-      audioPlayerRef.current.start(audioTrackRef.current.buffer, clamped, false);
     }
   }, [getTimelineBase, refreshOnionSkinGhosts]);
 
@@ -1417,7 +1540,7 @@ export default function App() {
       }
       handleTimelineSeek(0);
       const capturedAudio = audioTrackRef.current
-        ? audioPlayerRef.current.start(audioTrackRef.current.buffer, 0, true)
+        ? audioPlayerRef.current.start(audioTrackRef.current.buffer, 0, true, audioConfigRef.current)
         : null;
       const info = stageRef.current?.startRecording({
         transparent: mode === 'alpha',
@@ -1463,14 +1586,194 @@ export default function App() {
     }
   }, [showToast, updateTimelineProject]);
 
+  const handleOpenAudioTrimModal = useCallback(async (file: File) => {
+    try {
+      audioPlayerRef.current.stop();
+      setTimelinePlaying(false);
+      const loaded = await decodeAudioFile(file);
+      setPendingAudioTrim({ file, loaded });
+    } catch {
+      showToast('Không thể giải mã file âm thanh này.');
+    }
+  }, [showToast]);
+
+  const handleReopenAudioTrim = useCallback(() => {
+    if (!audioTrackRef.current || !loadedAudioFileRef.current) return;
+    audioPlayerRef.current.stop();
+    setTimelinePlaying(false);
+    setPendingAudioTrim({
+      file: loadedAudioFileRef.current,
+      loaded: audioTrackRef.current,
+    });
+  }, []);
+
+  const clipPreviewRafRef = useRef<number | null>(null);
+
+  const cancelClipPreviewScrub = useCallback(() => {
+    if (clipPreviewRafRef.current !== null) {
+      cancelAnimationFrame(clipPreviewRafRef.current);
+      clipPreviewRafRef.current = null;
+    }
+  }, []);
+
+  // 1-shot smooth live preview across a clip when editing Curve / Ease / Cubic-Bezier while paused
+  const handlePreviewClipMotion = useCallback(
+    (trackId: string, clipId: string) => {
+      if (timelinePlaying) return;
+      cancelClipPreviewScrub();
+      const tr = timelineProjectRef.current.tracks.find((t) => t.id === trackId);
+      const clip = tr?.clips.find((c) => c.id === clipId);
+      if (!clip) return;
+      const startT = Math.max(0, clip.startSec);
+      const endT = Math.max(startT + 0.08, clip.endSec);
+      const durMs = Math.max(240, Math.min(2200, (endT - startT) * 1000));
+      const t0 = performance.now();
+
+      const step = (now: number) => {
+        const frac = Math.min(1, (now - t0) / durMs);
+        const curSec = startT + (endT - startT) * frac;
+        timelineTimeRef.current = curSec;
+        if (!timelineParamsRef.current) timelineParamsRef.current = { ...DEFAULT_RIG_PARAMS };
+        evaluateTimeline(
+          timelineProjectRef.current,
+          curSec,
+          getTimelineBase(),
+          timelineParamsRef.current
+        );
+        timelineVisibilityRef.current = evaluateTimelineVisibility(timelineProjectRef.current, curSec);
+        timelineZOverridesRef.current = evaluateTimelineZOverrides(timelineProjectRef.current, curSec);
+        timelinePinsRef.current = evaluateTimelinePins(
+          timelineProjectRef.current,
+          curSec,
+          modelRef.current.customPins,
+          timelinePinsPoolRef.current
+        );
+        if (playheadBarRef.current) {
+          const pct = (curSec / Math.max(0.1, timelineProjectRef.current.durationSec)) * 100;
+          playheadBarRef.current.style.left = `${Math.max(0, Math.min(100, pct))}%`;
+        }
+        if (timecodeTextRef.current) {
+          timecodeTextRef.current.textContent = `${curSec.toFixed(2)}s`;
+        }
+        if (frac < 1) {
+          clipPreviewRafRef.current = requestAnimationFrame(step);
+        } else {
+          clipPreviewRafRef.current = null;
+          setTimelineTime(Number(curSec.toFixed(2)));
+        }
+      };
+      clipPreviewRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelClipPreviewScrub, getTimelineBase, timelinePlaying, timelineProjectRef]
+  );
+
+  useEffect(() => {
+    if (timelinePlaying) cancelClipPreviewScrub();
+  }, [timelinePlaying, cancelClipPreviewScrub]);
+
+  useEffect(() => cancelClipPreviewScrub, [cancelClipPreviewScrub]);
+
+  // Live audio volume/mute updates while Timeline audio is playing
+  useEffect(() => {
+    audioPlayerRef.current.updateLiveOptions({
+      volume: audioConfig.volume,
+      muted: audioConfig.muted,
+    });
+  }, [audioConfig.volume, audioConfig.muted]);
+
+  const handleUpdateClipDeep = useCallback(
+    (
+      trackId: string,
+      clipId: string,
+      patch: Partial<TimelineClip>,
+      opts?: { recordHistory?: boolean }
+    ) => {
+      updateTimelineProject(
+        (prev) => ({
+          ...prev,
+          tracks: prev.tracks.map((tr) =>
+            tr.id !== trackId || tr.locked
+              ? tr
+              : {
+                  ...tr,
+                  clips: tr.clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+                }
+          ),
+        }),
+        opts
+      );
+    },
+    [updateTimelineProject]
+  );
+
+  const handleUpdatePartDeep = useCallback(
+    (partId: string, patch: Partial<RigPart>) => {
+      setModel((m) => {
+        const next: AvatarModel = {
+          ...m,
+          parts: m.parts.map((p) => (p.id === partId ? { ...p, ...patch } : p)),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
+
+  const handleAddWorkAreaToBatch = useCallback(() => {
+    const proj = timelineProjectRef.current;
+    const wa = proj.workArea;
+    const startSec = wa?.enabled ? Math.max(0, wa.startSec) : 0;
+    const endSec = wa?.enabled ? Math.min(proj.durationSec, wa.endSec) : proj.durationSec;
+    const nextShot: BatchExportShot = {
+      id: uid('shot'),
+      name: `Shot ${batchShots.length + 1} (${startSec.toFixed(1)}s–${endSec.toFixed(1)}s)`,
+      startSec,
+      endSec: Math.max(startSec + 0.1, endSec),
+      format: ffmpegStatus?.available ? 'ffmpeg-mp4' : 'png-seq',
+    };
+    setBatchShots((prev) => [...prev, nextShot]);
+    showToast(`Đã thêm "${nextShot.name}" vào Hàng đợi xuất`);
+  }, [batchShots.length, ffmpegStatus?.available, showToast, timelineProjectRef]);
+
+  const handleConfirmAudioTrim = useCallback(
+    (payload: AudioTrimConfirmPayload) => {
+      const isNewFile = loadedAudioFileRef.current !== payload.trimmedFile;
+      loadedAudioFileRef.current = payload.trimmedFile;
+      setAudioTrack(payload.trimmedTrack);
+      setPendingAudioTrim(null);
+      if (isNewFile) {
+        setAudioConfig({ startSec: 0, volume: 1, fadeInSec: 0, fadeOutSec: 0, muted: false });
+      }
+      if (payload.syncTimelineDuration) {
+        const nextDur = Math.max(1, Math.min(120, Math.ceil(payload.trimmedTrack.durationSec * 2) / 2));
+        updateTimelineProject((prev) => ({
+          ...prev,
+          durationSec: nextDur,
+        }));
+      }
+      if (workspaceTab !== 'timeline') {
+        setWorkspaceTab('timeline');
+      }
+      showToast(
+        payload.isTrimmed
+          ? `Đã cắt & nạp âm thanh (${payload.startSec.toFixed(1)}s–${payload.endSec.toFixed(1)}s · ${payload.trimmedTrack.durationSec.toFixed(1)}s)`
+          : `Đã nạp âm thanh: ${payload.trimmedTrack.name} (${payload.trimmedTrack.durationSec.toFixed(1)}s)`
+      );
+    },
+    [showToast, updateTimelineProject, workspaceTab]
+  );
+
   const handleAutoPopFromAudio = useCallback(() => {
     if (!audioTrack) return;
-    const hits = detectAudioPeaks(audioTrack.buffer, 0.48, 0.28, timelineProject.durationSec);
+    const audioOffset = Math.max(0, audioConfigRef.current.startSec);
+    const maxAudioSpan = Math.max(0.1, timelineProject.durationSec - audioOffset);
+    const hits = detectAudioPeaks(audioTrack.buffer, 0.48, 0.28, maxAudioSpan);
     if (hits.length === 0) {
       showToast('Không tìm thấy đỉnh âm thanh rõ rệt.');
       return;
     }
-    const popClips = hits.map((sec) => createPopClip(Math.max(0, sec - 0.06)));
+    const popClips = hits.map((sec) => createPopClip(Math.max(0, audioOffset + sec - 0.06)));
     updateTimelineProject((prev) => {
       const targetId = prev.tracks.find((tr) => tr.id === 'track_mouth')?.id || prev.tracks[0]?.id;
       return {
@@ -1480,7 +1783,7 @@ export default function App() {
         ),
       };
     });
-    showToast(`Đã tự rải ${popClips.length} clip Pop! theo sóng âm`);
+    showToast(`Đã tự rải ${popClips.length} clip Pop! khớp vị trí sóng âm`);
   }, [audioTrack, showToast, timelineProject.durationSec, updateTimelineProject]);
 
   const handleMultiBandAudioReactive = useCallback(async () => {
@@ -1489,8 +1792,10 @@ export default function App() {
       return;
     }
     try {
+      const audioOffset = Math.max(0, audioConfigRef.current.startSec);
+      const maxDur = timelineProjectRef.current.durationSec;
       const { tracks, totalClips } = await buildMultiBandReactiveTracks(audioTrack.buffer, {
-        durationSec: timelineProjectRef.current.durationSec,
+        durationSec: Math.max(0.2, maxDur - audioOffset),
         enableBass: true,
         enableMid: true,
         enableHigh: true,
@@ -1501,12 +1806,23 @@ export default function App() {
         showToast('Không phát hiện nhịp rõ rệt trên 3 dải tần âm thanh.');
         return;
       }
+      const shiftedTracks =
+        audioOffset > 0.005
+          ? tracks.map((tr) => ({
+              ...tr,
+              clips: tr.clips.map((c) => ({
+                ...c,
+                startSec: Number(Math.min(maxDur - 0.08, c.startSec + audioOffset).toFixed(2)),
+                endSec: Number(Math.min(maxDur, c.endSec + audioOffset).toFixed(2)),
+              })),
+            }))
+          : tracks;
       const reactiveNames = new Set(['Audio: Bass Punch', 'Audio: Mid Accent', 'Audio: High Air']);
       updateTimelineProject((prev) => ({
         ...prev,
-        tracks: [...prev.tracks.filter((tr) => !reactiveNames.has(tr.name)), ...tracks],
+        tracks: [...prev.tracks.filter((tr) => !reactiveNames.has(tr.name)), ...shiftedTracks],
       }));
-      showToast(`Audio-Reactive 3 dải tần: đã tạo ${tracks.length} track (${totalClips} clip chỉnh sửa được)`);
+      showToast(`Audio-Reactive 3 dải tần: đã tạo ${shiftedTracks.length} track (${totalClips} clip khớp vị trí Audio)`);
     } catch {
       showToast('Không thể phân tích 3 dải tần từ file âm thanh này.');
     }
@@ -1988,8 +2304,8 @@ export default function App() {
 
   const sidebarParams: RigParams =
     workspaceTab === 'timeline' && selectedClipObj
-      ? { ...params, ...selectedClipObj.params }
-      : params;
+      ? { ...params, ...selectedClipObj.params, ...previewParams }
+      : { ...params, ...previewParams };
 
   const handleToggleBindParam = useCallback(
     (key: keyof RigParams) => {
@@ -2104,6 +2420,13 @@ export default function App() {
   const handleQuickKeyParam = useCallback(
     (key: keyof RigParams) => {
       const curVal = sidebarParams[key] ?? PARAM_META[key].defaultVal;
+      paramUndoStackRef.current = [];
+      setPreviewParams((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       if (selectedClipId) {
         updateTimelineProject((prev) => ({
           ...prev,
@@ -2118,6 +2441,7 @@ export default function App() {
                 }
           ),
         }));
+        showToast(`Đã cập nhật ${PARAM_META[key].short} vào clip đang chọn`);
         return;
       }
       const tNow = timelineTimeRef.current;
@@ -2130,8 +2454,60 @@ export default function App() {
         params: { [key]: curVal },
       };
       handleInsertPresetClips([newClip]);
+      showToast(`Đã nhập ${PARAM_META[key].short} vào Track`);
     },
-    [handleInsertPresetClips, selectedClipId, sidebarParams, updateTimelineProject]
+    [handleInsertPresetClips, selectedClipId, showToast, sidebarParams, updateTimelineProject]
+  );
+
+  const handleQuickInsertFromContext = useCallback(
+    (kind: 'preset' | 'expr' | 'fx' | 'pose', id: string, timeSec: number, trackId?: string) => {
+      const startSec = Math.max(0, Number(timeSec.toFixed(2)));
+      let clip: TimelineClip | null = null;
+      if (kind === 'pose') {
+        const modified: Partial<RigParams> = {};
+        for (const k of Object.keys(PARAM_META) as Array<keyof RigParams>) {
+          const v = sidebarParams[k];
+          if (v !== undefined && Math.abs(v - PARAM_META[k].defaultVal) > 0.005) {
+            modified[k] = v;
+          }
+        }
+        clip = {
+          ...createEmptyClip(startSec, 0.8),
+          label: 'Pose',
+          params: Object.keys(modified).length > 0 ? modified : { angleX: sidebarParams.angleX },
+        };
+      } else if (kind === 'expr') {
+        const exprMap: Record<string, { label: string; params: Partial<RigParams> }> = {
+          blush: { label: 'Ngại', params: { cheekBlush: 0.85, eyeSmile: 0.55, angleZ: 6 } },
+          wink: { label: 'Nháy mắt', params: { eyeLOpen: 0, eyeSmile: 0.65, mouthForm: 0.7 } },
+          surprised: { label: 'Ngạc nhiên', params: { browY: 0.75, mouthOpenY: 0.72, eyeLOpen: 1, eyeROpen: 1 } },
+          tsun: { label: 'Giận dỗi', params: { browY: -0.65, cheekBlush: 0.5, mouthForm: -0.45, angleX: -12 } },
+          sleepy: { label: 'Buồn ngủ', params: { eyeLOpen: 0.35, eyeROpen: 0.35, angleY: -8, browY: -0.25 } },
+        };
+        const spec = exprMap[id];
+        if (spec) {
+          clip = { ...createEmptyClip(startSec, 0.9), label: spec.label, params: spec.params };
+        }
+      } else if (kind === 'preset') {
+        if (id === 'nod') clip = createNodClip(startSec);
+        else if (id === 'blink') clip = createBlinkClip(startSec);
+        else if (id === 'bounce') clip = createHappyBounceClip(startSec);
+      } else if (kind === 'fx') {
+        const fxMap: Record<string, { label: string; params: Partial<RigParams> }> = {
+          impact: { label: 'Impact FX', params: { fxImpact: 0.95, camShake: 0.7 } },
+          rim: { label: 'Rim Light', params: { fxRimLight: 0.85 } },
+          chromatic: { label: 'Chromatic', params: { fxChromatic: 0.75 } },
+        };
+        const spec = fxMap[id];
+        if (spec) {
+          clip = { ...createEmptyClip(startSec, 0.45), label: spec.label, params: spec.params };
+        }
+      }
+      if (!clip) return;
+      handleInsertPresetClips([clip], trackId);
+      showToast(`Đã chèn "${clip.label}" tại ${startSec.toFixed(2)}s`);
+    },
+    [handleInsertPresetClips, showToast, sidebarParams]
   );
 
   const animatedParamKeys = useMemo(
@@ -2145,9 +2521,64 @@ export default function App() {
     saveTimelineMacros(next);
   }, [macros]);
 
-  // Keyboard shortcuts for Timeline workspace (Space = Play/Pause, Arrows = Step, 0/Home, Del, Ctrl+D, Ctrl+Z/Y)
+  // Clear preview overrides & slider undo stack whenever timeline project mutates
+  // (clip added via double-click/drop, clip deleted, or Timeline Undo/Redo) so no ghost preview leaks!
   useEffect(() => {
-    if (workspaceTab !== 'timeline') return;
+    if (Object.keys(previewParamsRef.current).length > 0) {
+      setPreviewParams({});
+    }
+    paramUndoStackRef.current = [];
+  }, [timelineProject]);
+
+  // Clear preview overrides when starting Timeline playback
+  useEffect(() => {
+    if (timelinePlaying && Object.keys(previewParamsRef.current).length > 0) {
+      setPreviewParams({});
+    }
+  }, [timelinePlaying]);
+
+  // Global Ctrl+Z handler for active slider drags (reverts straight to initial pre-drag value even before mouseup)
+  useEffect(() => {
+    const onGlobalCtrlZ = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || e.shiftKey) return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
+      if (tag === 'INPUT') {
+        const inputType = (targetEl as HTMLInputElement).type;
+        if (inputType !== 'range' && inputType !== 'checkbox' && inputType !== 'radio' && inputType !== 'color' && inputType !== 'button') {
+          return;
+        }
+      }
+      const drag = activeSliderDragRef.current;
+      if (drag && !drag.cancelled) {
+        e.preventDefault();
+        e.stopPropagation();
+        drag.cancelled = true;
+        setParams(drag.initialParams);
+        setPreviewParams(drag.initialPreview);
+        if (drag.timelineMutated) {
+          setTimelineProject(drag.initialTimeline);
+        }
+        showToast('Đã hoàn tác về mức ban đầu trước khi kéo');
+        return;
+      }
+      if (paramUndoStackRef.current.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        const prevSnap = paramUndoStackRef.current[paramUndoStackRef.current.length - 1];
+        paramUndoStackRef.current = paramUndoStackRef.current.slice(0, -1);
+        setParams(prevSnap.params);
+        setPreviewParams(prevSnap.preview);
+      }
+    };
+    window.addEventListener('keydown', onGlobalCtrlZ, true);
+    return () => window.removeEventListener('keydown', onGlobalCtrlZ, true);
+  }, [setTimelineProject, showToast]);
+
+  // Keyboard shortcuts for Timeline & Deliver workspaces (Space = Play/Pause, Arrows = Step, 0/Home; clip edit only in Timeline)
+  useEffect(() => {
+    if (!isTimelineContext) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const targetEl = e.target as HTMLElement | null;
       const tag = targetEl?.tagName;
@@ -2189,6 +2620,7 @@ export default function App() {
         handleTimelineSeek(0);
         return;
       }
+      if (workspaceTab !== 'timeline') return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleTimelineRedo();
@@ -2323,6 +2755,73 @@ export default function App() {
           parts: m.parts.map((p) =>
             p.id === partId ? { ...p, zIndex: Math.max(1, p.zIndex + (dir === 'up' ? 3 : -3)) } : p
           ),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
+
+  const handleReorderPart = useCallback(
+    (draggedPartId: string, targetPartId: string, position: 'before' | 'after') => {
+      if (draggedPartId === targetPartId) return;
+      setModel((m) => {
+        const sortedDesc = [...m.parts].sort((a, b) => b.zIndex - a.zIndex);
+        const dragged = sortedDesc.find((p) => p.id === draggedPartId);
+        if (!dragged) return m;
+        const remaining = sortedDesc.filter((p) => p.id !== draggedPartId);
+        const targetIdx = remaining.findIndex((p) => p.id === targetPartId);
+        if (targetIdx === -1) return m;
+        const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+        const reordered = [...remaining];
+        reordered.splice(insertIdx, 0, dragged);
+
+        const zById = new Map<string, number>();
+        for (const p of reordered) zById.set(p.id, p.zIndex);
+
+        const above = insertIdx > 0 ? reordered[insertIdx - 1] : null;
+        const below = insertIdx < reordered.length - 1 ? reordered[insertIdx + 1] : null;
+
+        if (!above && below) {
+          zById.set(dragged.id, (zById.get(below.id) ?? 10) + 5);
+        } else if (above && !below) {
+          const aboveZ = zById.get(above.id) ?? 10;
+          if (aboveZ > 5) {
+            zById.set(dragged.id, Math.max(1, aboveZ - 5));
+          } else {
+            zById.set(dragged.id, 1);
+            for (let i = reordered.length - 2; i >= 0; i--) {
+              const curId = reordered[i].id;
+              const nextZ = zById.get(reordered[i + 1].id) ?? 1;
+              if ((zById.get(curId) ?? 1) <= nextZ) {
+                zById.set(curId, nextZ + 2);
+              }
+            }
+          }
+        } else if (above && below) {
+          const aboveZ = zById.get(above.id) ?? 20;
+          const belowZ = zById.get(below.id) ?? 10;
+          if (aboveZ - belowZ >= 2) {
+            zById.set(dragged.id, Math.round((aboveZ + belowZ) / 2));
+          } else {
+            zById.set(dragged.id, belowZ + 2);
+            for (let i = insertIdx - 1; i >= 0; i--) {
+              const curId = reordered[i].id;
+              const nextZ = zById.get(reordered[i + 1].id) ?? 1;
+              if ((zById.get(curId) ?? 1) <= nextZ) {
+                zById.set(curId, nextZ + 2);
+              }
+            }
+          }
+        }
+
+        const next: AvatarModel = {
+          ...m,
+          parts: m.parts.map((p) => ({
+            ...p,
+            zIndex: zById.get(p.id) ?? p.zIndex,
+          })),
         };
         schedulePersistModelEdit(next);
         return next;
@@ -2747,6 +3246,13 @@ export default function App() {
         await handleImportFile(file);
         return;
       }
+      if (
+        file.type.startsWith('audio/') ||
+        /\.(mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(lower)
+      ) {
+        await handleOpenAudioTrimModal(file);
+        return;
+      }
       if (!file.type.startsWith('image/')) {
         showToast(t('toast.invalidDropFile'));
         return;
@@ -2802,7 +3308,7 @@ export default function App() {
       setHistoryOpen(false);
       setCreatorOpen(true);
     },
-    [handleImportFile, refreshHistoryLists, showToast, t]
+    [handleImportFile, handleOpenAudioTrimModal, refreshHistoryLists, showToast, t]
   );
 
   // Global Ctrl+V / Cmd+V paste anywhere on the main stage to immediately replace illustration
@@ -2834,9 +3340,63 @@ export default function App() {
     return () => window.removeEventListener('paste', onPaste);
   }, [creatorOpen, settingsOpen, historyOpen, handleQuickWorkspaceFile]);
 
+  const isExternalFileDrag = useCallback((dt: DataTransfer | null | undefined): boolean => {
+    if (internalDragActiveRef.current || !dt) return false;
+    const types = Array.from(dt.types || []);
+    if (!types.includes('Files')) return false;
+    if (
+      types.some(
+        (t) =>
+          t.startsWith('application/x-komarig-') ||
+          t === 'text/html' ||
+          t === 'text/uri-list'
+      )
+    ) {
+      return false;
+    }
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const onWindowDragStart = () => {
+      internalDragActiveRef.current = true;
+      dragDepthRef.current = 0;
+      setIsStageDragOver(false);
+    };
+    const onWindowDropCapture = () => {
+      dragDepthRef.current = 0;
+      setIsStageDragOver(false);
+      queueMicrotask(() => {
+        internalDragActiveRef.current = false;
+      });
+    };
+    const resetDragOverlay = () => {
+      internalDragActiveRef.current = false;
+      dragDepthRef.current = 0;
+      setIsStageDragOver(false);
+    };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dragDepthRef.current > 0) {
+        resetDragOverlay();
+      }
+    };
+    window.addEventListener('dragstart', onWindowDragStart, true);
+    window.addEventListener('dragend', resetDragOverlay, true);
+    window.addEventListener('drop', onWindowDropCapture, true);
+    window.addEventListener('blur', resetDragOverlay);
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => {
+      window.removeEventListener('dragstart', onWindowDragStart, true);
+      window.removeEventListener('dragend', resetDragOverlay, true);
+      window.removeEventListener('drop', onWindowDropCapture, true);
+      window.removeEventListener('blur', resetDragOverlay);
+      window.removeEventListener('keydown', onWindowKeyDown);
+    };
+  }, []);
+
   const handleWorkspaceDragEnter = (e: React.DragEvent) => {
     if (creatorOpen || historyOpen) return;
-    if (!e.dataTransfer.types.includes('Files')) return;
+    if (!isExternalFileDrag(e.dataTransfer)) return;
     e.preventDefault();
     dragDepthRef.current += 1;
     setIsStageDragOver(true);
@@ -2844,14 +3404,19 @@ export default function App() {
 
   const handleWorkspaceDragOver = (e: React.DragEvent) => {
     if (creatorOpen || historyOpen) return;
-    if (!e.dataTransfer.types.includes('Files')) return;
+    if (!isExternalFileDrag(e.dataTransfer)) return;
     e.preventDefault();
   };
 
   const handleWorkspaceDragLeave = (e: React.DragEvent) => {
     if (creatorOpen || historyOpen) return;
-    if (!e.dataTransfer.types.includes('Files')) return;
+    if (!isExternalFileDrag(e.dataTransfer)) return;
     e.preventDefault();
+    if (!e.relatedTarget) {
+      dragDepthRef.current = 0;
+      setIsStageDragOver(false);
+      return;
+    }
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) {
       setIsStageDragOver(false);
@@ -2860,7 +3425,11 @@ export default function App() {
 
   const handleWorkspaceDrop = async (e: React.DragEvent) => {
     if (creatorOpen || historyOpen) return;
-    if (!e.dataTransfer.types.includes('Files')) return;
+    if (!isExternalFileDrag(e.dataTransfer)) {
+      dragDepthRef.current = 0;
+      setIsStageDragOver(false);
+      return;
+    }
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsStageDragOver(false);
@@ -2882,6 +3451,417 @@ export default function App() {
 
   const currentLocaleOption = LOCALE_OPTIONS.find((o) => o.id === locale) || LOCALE_OPTIONS[0];
   const providerShortLabel = activeProvider === 'google' ? t('api.googleShort') : t('api.relayShort');
+
+  // Dynamic 3-column Dock Order & Resizable Splitter math (Studio & Classic Timeline)
+  const isDeliverTab = workspaceTab === 'deliver';
+  const isThreeColDesktop = !isDeliverTab && (workspaceTab === 'studio' || timelineLayout === 'classic');
+  const [col0, col1, col2] = dock.columnOrder;
+  const toolsOrder = dock.columnOrder.indexOf('tools') * 2;
+  const stageOrder = dock.columnOrder.indexOf('stage') * 2;
+  const paramsOrder = dock.columnOrder.indexOf('params') * 2;
+
+  const isPanelCollapsed = (id: WorkspacePanelId) =>
+    (id === 'tools' && (dock.collapsedTools || isNarrowTwoPanel || dock.leftTabs.length === 0)) ||
+    (id === 'params' && !isNarrowTwoPanel && (dock.collapsedParams || dock.rightTabs.length === 0));
+
+  const TAB_LABELS: Record<DockToolTabId, string> = {
+    parts: workspaceTab === 'timeline' ? 'Công cụ' : 'Bộ phận',
+    params: 'Tham số',
+    inspector: 'Tinh chỉnh sâu',
+    anime: 'Anime Lab',
+  };
+
+  const selectedClipEntryForInspector = useMemo(() => {
+    if (!selectedClipId) return null;
+    for (const tr of timelineProject.tracks) {
+      const found = tr.clips.find((c) => c.id === selectedClipId);
+      if (found) return { trackId: tr.id, clip: found };
+    }
+    return null;
+  }, [selectedClipId, timelineProject.tracks]);
+
+  const allClipsForInspector = useMemo(
+    () =>
+      timelineProject.tracks.flatMap((tr) =>
+        tr.clips.map((clip) => ({ trackId: tr.id, trackName: tr.name, clip }))
+      ),
+    [timelineProject.tracks]
+  );
+
+  const selectedPartForInspector = useMemo(
+    () =>
+      (selectedPartId ? model.parts.find((p) => p.id === selectedPartId) : null) ??
+      model.parts[0] ??
+      null,
+    [selectedPartId, model.parts]
+  );
+
+  const selectedPinForInspector = useMemo(
+    () => (selectedPinId ? (model.customPins || []).find((p) => p.id === selectedPinId) ?? null : null),
+    [model.customPins, selectedPinId]
+  );
+
+  const handleTabDragStart = (tabId: DockToolTabId, e: React.DragEvent) => {
+    e.stopPropagation();
+    e.dataTransfer.setData(DOCK_TAB_MIME, tabId);
+    e.dataTransfer.effectAllowed = 'move';
+    setDraggingDockTab(tabId);
+  };
+
+  const handleGroupTabDrop = (targetSide: 'left' | 'right', e: React.DragEvent): boolean => {
+    const draggedTab = (draggingDockTab || e.dataTransfer.getData(DOCK_TAB_MIME)) as DockToolTabId | '';
+    setDraggingDockTab(null);
+    if (!draggedTab) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    moveTabToGroup(draggedTab, targetSide);
+    setDockHoverZone(null);
+    return true;
+  };
+
+  const renderTabGroupStrip = (
+    side: 'left' | 'right',
+    tabs: DockToolTabId[],
+    activeTab: DockToolTabId
+  ) => (
+    <div
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes(DOCK_TAB_MIME)) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+        }
+      }}
+      onDrop={(e) => {
+        handleGroupTabDrop(side, e);
+      }}
+      className="hidden lg:flex h-[28px] shrink-0 items-center justify-between gap-1 px-1.5 bg-[#F1EDE5] border-b border-[#E4DFD5] select-none"
+    >
+      <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar">
+        {tabs.map((tabId) => {
+          const isAct = tabId === activeTab;
+          return (
+            <button
+              key={tabId}
+              type="button"
+              draggable
+              onDragStart={(e) => handleTabDragStart(tabId, e)}
+              onDragEnd={() => setDraggingDockTab(null)}
+              onClick={() => setActiveGroupTab(side, tabId)}
+              title={`${TAB_LABELS[tabId]} — Kéo tab này thả sang bảng kia để gộp nhóm kiểu After Effects`}
+              className={`px-2 py-0.5 rounded-md text-[10.5px] font-semibold whitespace-nowrap transition cursor-grab active:cursor-grabbing ${
+                isAct
+                  ? 'bg-white text-[#254EDB] shadow-xs border border-[#DFD9CE]'
+                  : 'text-[#6D675F] hover:text-[#1A1917] hover:bg-white/60'
+              }`}
+            >
+              {TAB_LABELS[tabId]}
+            </button>
+          );
+        })}
+      </div>
+      {isThreeColDesktop && !isNarrowTwoPanel && (
+        <button
+          type="button"
+          onClick={() => toggleCollapse(side === 'left' ? 'tools' : 'params')}
+          title="Thu gọn bảng này"
+          className="p-0.5 rounded hover:bg-white/80 text-[#7A746C] hover:text-[#1A1917] transition cursor-pointer shrink-0"
+        >
+          {side === 'left' ? (
+            <PanelLeftClose className="w-3 h-3" />
+          ) : (
+            <PanelRightClose className="w-3 h-3" />
+          )}
+        </button>
+      )}
+    </div>
+  );
+
+  const renderToolTabContent = (tabId: DockToolTabId) => {
+    if (tabId === 'anime') {
+      return (
+        <AnimeLabPanel
+          postFx={settings.postFx ?? DEFAULT_POST_FX}
+          onChangePostFx={handleChangePostFx}
+          className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
+        />
+      );
+    }
+    if (tabId === 'inspector') {
+      return (
+        <DeepInspectorPanel
+          selectedClip={selectedClipEntryForInspector}
+          selectedPart={selectedPartForInspector}
+          selectedPin={selectedPinForInspector}
+          parts={model.parts}
+          pins={model.customPins ?? []}
+          allClips={allClipsForInspector}
+          timelineDurationSec={timelineProject.durationSec}
+          audioName={audioTrack?.name ?? null}
+          audioDurationSec={audioTrack?.durationSec ?? 0}
+          audioConfig={audioConfig}
+          onSelectPart={setSelectedPartId}
+          onSelectPin={setSelectedPinId}
+          onSelectClip={setSelectedClipId}
+          onPreviewClip={handlePreviewClipMotion}
+          onPushClipUndo={pushTimelineUndoSnapshot}
+          onUpdateClip={handleUpdateClipDeep}
+          onUpdatePart={handleUpdatePartDeep}
+          onUpdatePin={handleUpdateRigPin}
+          onUpdateAudioConfig={(patch) => setAudioConfig((prev) => ({ ...prev, ...patch }))}
+          onReopenAudioTrim={handleReopenAudioTrim}
+          className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
+        />
+      );
+    }
+    if (tabId === 'params') {
+      return (
+        <ParamSidebar
+          className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
+          params={sidebarParams}
+          liveParams={liveParams}
+          onParamChange={handleParamChange}
+          onParamDragStart={handleParamDragStart}
+          onParamDragEnd={handleParamDragEnd}
+          onResetParams={handleResetParams}
+          activeClipBadge={activeClipBadge}
+          preferManualReadout={workspaceTab === 'timeline'}
+          enableDragToTimeline={workspaceTab === 'timeline'}
+          showCameraSection={workspaceTab === 'timeline'}
+          onToggleBindParam={workspaceTab === 'timeline' ? handleToggleBindParam : undefined}
+          animatedParamKeys={animatedParamKeys}
+          onQuickKeyParam={workspaceTab === 'timeline' ? handleQuickKeyParam : undefined}
+          customExpressions={customExpressions}
+          onApplyCustomExpression={handleApplyCustomExpression}
+          onSaveCustomExpression={handleSaveCustomExpression}
+          onClearCustomExpression={handleClearCustomExpression}
+          onMirrorPose={handleMirrorPose}
+          onCopyPose={handleCopyPose}
+          onPastePose={handlePastePose}
+          smartLinks={smartLinks}
+          onChangeSmartLinks={handleChangeSmartLinks}
+          postFx={settings.postFx}
+          onChangePostFx={handleChangePostFx}
+          onionSkin={onionSkin}
+          onChangeOnionSkin={setOnionSkin}
+          referenceBg={referenceBg}
+          onLoadReferenceBg={handleLoadReferenceBg}
+          onChangeReferenceBg={handleChangeReferenceBg}
+          onClearReferenceBg={handleClearReferenceBg}
+          stickers={model.stickers}
+          onAddSticker={handleAddSticker}
+          onUpdateSticker={handleUpdateSticker}
+          onRemoveSticker={handleRemoveSticker}
+        />
+      );
+    }
+    return workspaceTab === 'timeline' ? (
+      <TimelineSidebar
+        className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
+        currentTime={timelineTime}
+        fps={fps}
+        settings={settings}
+        snapSec={snapSec}
+        autoCreateClip={autoCreateClip}
+        customPins={model.customPins || []}
+        showRigPins={showRigPins}
+        placingRigPin={placingRigPin}
+        selectedPinId={selectedPinId}
+        showSafeFrame={showSafeFrame}
+        onToggleSafeFrame={() => setShowSafeFrame((v) => !v)}
+        macros={macros}
+        onChangeSnap={setSnapSec}
+        onToggleAutoCreateClip={() => setAutoCreateClip((v) => !v)}
+        onToggleSetting={toggleSetting}
+        onChangeBackground={(bg) => setSettings((s) => ({ ...s, background: bg }))}
+        onResetCamera={() => setResetCameraTrigger((n) => n + 1)}
+        onInsertPreset={handleInsertPresetClips}
+        onToggleShowRigPins={() => setShowRigPins((v) => !v)}
+        onTogglePlacingRigPin={() => setPlacingRigPin((v) => !v)}
+        onSelectRigPin={setSelectedPinId}
+        onUpdateRigPin={handleUpdateRigPin}
+        onDeleteRigPin={handleDeleteRigPin}
+        parts={model.parts}
+        onMirrorDuplicatePin={handleMirrorDuplicatePin}
+        onKeyPinToTimeline={handleKeyPinToTimeline}
+        onSaveMacro={handleSaveMacro}
+        onInsertMacro={handleInsertMacro}
+        onDeleteMacro={handleDeleteMacro}
+        renderPartsRail={() => (
+          <PartsLayerRail
+            className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
+            model={model}
+            historyRecords={historyRecords}
+            loadingRecordId={loadingRecordId}
+            highlightedPartId={highlightedPartId}
+            selectedPartId={selectedPartId}
+            hasApiKey={hasApiKey}
+            onTogglePartVisible={handleTogglePartVisible}
+            onUpdatePartTint={handleUpdatePartTint}
+            onChangePartBlendMode={handleChangePartBlendMode}
+            onMovePartZ={handleMovePartZ}
+            onReorderPart={handleReorderPart}
+            onHighlightPart={setHighlightedPartId}
+            onSelectPart={setSelectedPartId}
+            onRegeneratePart={handleRegeneratePart}
+            onOpenCreator={() => {
+              setSelectedDraftForCreator(null);
+              setCreatorOpen(true);
+            }}
+            onSelectHistoryRecord={handleSelectHistoryRecord}
+            onSelectPreset={handleSelectPreset}
+            onOpenHistory={() => setHistoryOpen(true)}
+            onQuickImport={() => importInputRef.current?.click()}
+            onImportPsdLive={handleImportPsdLive}
+            onImportFolderLive={handleImportFolderLive}
+            liveLinkStatus={liveLinkStatus}
+            onLiveReloadNow={handleLiveReloadNow}
+            onToggleLiveWatch={handleToggleLiveWatch}
+            onDisconnectLiveLink={() => disconnectLiveLink(false)}
+            onSelectVariant={handleSelectVariant}
+            onChangePartRole={handleChangePartRole}
+            onReplacePartImage={handleReplacePartImage}
+          />
+        )}
+      />
+    ) : (
+      <PartsLayerRail
+        className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
+        model={model}
+        historyRecords={historyRecords}
+        loadingRecordId={loadingRecordId}
+        highlightedPartId={highlightedPartId}
+        selectedPartId={selectedPartId}
+        hasApiKey={hasApiKey}
+        onTogglePartVisible={handleTogglePartVisible}
+        onUpdatePartTint={handleUpdatePartTint}
+        onChangePartBlendMode={handleChangePartBlendMode}
+        onMovePartZ={handleMovePartZ}
+        onReorderPart={handleReorderPart}
+        onHighlightPart={setHighlightedPartId}
+        onSelectPart={setSelectedPartId}
+        onRegeneratePart={handleRegeneratePart}
+        onOpenCreator={() => {
+          setSelectedDraftForCreator(null);
+          setCreatorOpen(true);
+        }}
+        onSelectHistoryRecord={handleSelectHistoryRecord}
+        onSelectPreset={handleSelectPreset}
+        onOpenHistory={() => setHistoryOpen(true)}
+        onQuickImport={() => importInputRef.current?.click()}
+        onImportPsdLive={handleImportPsdLive}
+        onImportFolderLive={handleImportFolderLive}
+        liveLinkStatus={liveLinkStatus}
+        onLiveReloadNow={handleLiveReloadNow}
+        onToggleLiveWatch={handleToggleLiveWatch}
+        onDisconnectLiveLink={() => disconnectLiveLink(false)}
+        onSelectVariant={handleSelectVariant}
+        onChangePartRole={handleChangePartRole}
+        onReplacePartImage={handleReplacePartImage}
+      />
+    );
+  };
+
+  const splitter01Kind: SplitterKind | null =
+    col0 !== 'stage' && !isPanelCollapsed(col0)
+      ? { type: col0, sign: 1 }
+      : col1 !== 'stage' && !isPanelCollapsed(col1)
+        ? { type: col1, sign: -1 }
+        : null;
+
+  const splitter12Kind: SplitterKind | null =
+    col2 !== 'stage' && !isPanelCollapsed(col2)
+      ? { type: col2, sign: -1 }
+      : col1 !== 'stage' && !isPanelCollapsed(col1)
+        ? { type: col1, sign: 1 }
+        : null;
+
+  const handleDockDragStart = (panelId: WorkspacePanelId, e: React.DragEvent) => {
+    e.dataTransfer.setData(DOCK_PANEL_MIME, panelId);
+    e.dataTransfer.effectAllowed = 'move';
+    setDraggingDockPanel(panelId);
+    setDockHoverZone(null);
+  };
+
+  const handleDockDragOver = (targetId: WorkspacePanelId, e: React.DragEvent) => {
+    if (!draggingDockPanel && !e.dataTransfer.types.includes(DOCK_PANEL_MIME)) return;
+    if (draggingDockPanel === targetId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    if (dockHoverZone !== targetId) setDockHoverZone(targetId);
+  };
+
+  const handleDockDrop = (targetId: WorkspacePanelId, e: React.DragEvent) => {
+    const dragged = (draggingDockPanel ||
+      e.dataTransfer.getData(DOCK_PANEL_MIME)) as WorkspacePanelId | '';
+    setDraggingDockPanel(null);
+    setDockHoverZone(null);
+    if (!dragged || dragged === targetId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (workspaceTab === 'timeline' && timelineLayout !== 'classic') {
+      if ((dragged === 'tools' && targetId === 'params') || (dragged === 'params' && targetId === 'tools')) {
+        togglePortraitSwapTop();
+      } else if (targetId === 'stage' || dragged === 'stage') {
+        handleChangeTimelineLayout(
+          timelineLayout === 'portrait-right' ? 'portrait-left' : 'portrait-right'
+        );
+      }
+      return;
+    }
+    swapColumns(dragged, targetId);
+  };
+
+  const handleDockDragEnd = () => {
+    setDraggingDockPanel(null);
+    setDockHoverZone(null);
+  };
+
+  const renderDockHeader = (
+    panelId: WorkspacePanelId,
+    title: string,
+    collapsible?: 'tools' | 'params'
+  ) => (
+    <div
+      draggable
+      onDragStart={(e) => handleDockDragStart(panelId, e)}
+      onDragEnd={handleDockDragEnd}
+      title="Kéo thanh này thả sang vùng khác để đổi vị trí"
+      className="hidden lg:flex h-[28px] shrink-0 items-center justify-between px-2.5 bg-[#F1EDE5] border-b border-[#E4DFD5] text-[10px] font-semibold tracking-wide uppercase text-[#767067] hover:text-[#1A1917] hover:bg-[#EAE5DC] cursor-grab active:cursor-grabbing select-none transition-colors"
+    >
+      <div className="flex items-center gap-1 min-w-0">
+        <GripHorizontal className="w-3 h-3 text-[#A29B90] shrink-0" />
+        <span className="truncate">{title}</span>
+      </div>
+      {collapsible && isThreeColDesktop && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleCollapse(collapsible);
+          }}
+          title="Thu gọn vùng này"
+          className="p-0.5 rounded hover:bg-white/80 text-[#7A746C] hover:text-[#1A1917] transition cursor-pointer"
+        >
+          {collapsible === 'tools' ? (
+            <PanelLeftClose className="w-3 h-3" />
+          ) : (
+            <PanelRightClose className="w-3 h-3" />
+          )}
+        </button>
+      )}
+    </div>
+  );
+
+  const renderDockDropOverlay = (targetId: WorkspacePanelId, label: string) =>
+    draggingDockPanel && draggingDockPanel !== targetId && dockHoverZone === targetId ? (
+      <div className="pointer-events-none absolute inset-1.5 z-40 rounded-xl border-2 border-dashed border-[#254EDB] bg-[#EEF2FD]/85 backdrop-blur-[1px] flex items-center justify-center shadow-lg">
+        <span className="rounded-full bg-[#254EDB] px-3 py-1 text-[11px] font-semibold text-white shadow-sm">
+          Thả để đổi vị trí với {label}
+        </span>
+      </div>
+    ) : null;
 
   return (
     <div
@@ -2906,9 +3886,9 @@ export default function App() {
         </div>
       )}
       {/* TOP FULL-WIDTH ATELIER COMMAND BAR */}
-      <header className="h-[48px] sm:h-[54px] shrink-0 bg-white border-b border-[#E4DFD5] px-2.5 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-2 z-30">
+      <header className="h-[48px] sm:h-[54px] shrink-0 bg-white border-b border-[#E4DFD5] px-2.5 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-2 z-30 min-w-0 overflow-hidden">
         {/* Left: Brand Identity & GitHub Open-Source Link */}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#254EDB] text-white flex items-center justify-center shadow-xs">
               <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -2918,13 +3898,10 @@ export default function App() {
                 <h1 className="text-[13.5px] sm:text-[14px] font-bold tracking-tight text-[#1A1917] leading-none">
                   KomaRig
                 </h1>
-                <span className="hidden sm:inline-block rounded bg-[#254EDB]/10 border border-[#254EDB]/20 px-1.5 py-0.5 font-mono-num text-[9.5px] font-semibold text-[#254EDB]">
+                <span className="hidden xl:inline-block rounded bg-[#254EDB]/10 border border-[#254EDB]/20 px-1.5 py-0.5 font-mono-num text-[9.5px] font-semibold text-[#254EDB]">
                   ATELIER
                 </span>
               </div>
-              <p className="text-[10px] text-[#7A746C] leading-none mt-1 truncate max-w-[205px] hidden xl:block">
-                {t('app.tagline')}
-              </p>
             </div>
           </div>
 
@@ -2935,7 +3912,7 @@ export default function App() {
             target="_blank"
             rel="noopener noreferrer"
             title={t('app.githubTitle')}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-[#FAF8F4] hover:border-[#1A1917]/35 hover:bg-white hover:text-[#1A1917] px-2 py-1.5 text-[11.5px] font-medium text-[#4C4843] transition shrink-0"
+            className="hidden xl:inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-[#FAF8F4] hover:border-[#1A1917]/35 hover:bg-white hover:text-[#1A1917] px-2 py-1.5 text-[11.5px] font-medium text-[#4C4843] transition shrink-0"
           >
             <svg
               viewBox="0 0 24 24"
@@ -2950,7 +3927,7 @@ export default function App() {
 
         {/* Center: Segmented Stage Controls & Backdrop Swatches */}
         <div className="hidden lg:flex items-center gap-2 shrink-0">
-          <div className="inline-flex items-center rounded-lg border border-[#E2DDD3] bg-[#F6F4EE] p-0.5">
+          <div className="h-8 inline-flex items-center gap-0.5 rounded-lg border border-[#E2DDD3] bg-[#F6F4EE] p-0.5">
             {stageToggleButtons.map((btn) => {
               const Icon = btn.icon;
               const active = settings[btn.key];
@@ -2958,17 +3935,18 @@ export default function App() {
               return (
                 <button
                   key={btn.key}
+                  title={btn.label}
                   onClick={() => toggleSetting(btn.key)}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition cursor-pointer ${
+                  className={`h-7 inline-flex items-center justify-center gap-1 rounded-md px-1.5 2xl:px-2 text-[11px] font-medium whitespace-nowrap leading-none transition cursor-pointer ${
                     active
                       ? isWarmToggle
                         ? 'bg-[#E85D2A] text-white shadow-xs'
-                        : 'bg-[#1A1917] text-white shadow-xs'
+                        : 'bg-[#254EDB] text-white shadow-xs'
                       : 'text-[#5D5851] hover:text-[#1A1917] hover:bg-white/70'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
-                  {btn.label}
+                  <span className="hidden 2xl:inline">{btn.label}</span>
                 </button>
               );
             })}
@@ -2976,10 +3954,10 @@ export default function App() {
 
           {/* Physical Backdrop Swatches */}
           <div
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-[#F6F4EE] px-2 py-1 shrink-0"
+            className="hidden xl:inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-[#F6F4EE] px-2 py-1 shrink-0"
             title={t('stage.backdropTitle')}
           >
-            <span className="text-[10.5px] text-[#7A746C] mr-0.5 whitespace-nowrap">
+            <span className="hidden 2xl:inline text-[10.5px] text-[#7A746C] mr-0.5 whitespace-nowrap">
               {t('stage.backdropLabel')}
             </span>
             {STAGE_SWATCHES.map((sw) => {
@@ -3004,38 +3982,202 @@ export default function App() {
 
         {/* Right: Workspace Tab Switcher, Telemetry, Language Switcher, History, Import/Export, Settings & Create CTA */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Studio | Timeline Mode Switcher */}
-          <div className="inline-flex items-center rounded-lg border border-[#DFD9CE] bg-[#F5F2EB] p-0.5">
+          {/* Studio | Timeline | Deliver (Xuất) Mode Switcher */}
+          <div className="h-8 inline-flex items-center gap-0.5 rounded-lg border border-[#DFD9CE] bg-[#F5F2EB] p-0.5">
             <button
               type="button"
+              title="Không gian Rigging & Bộ phận"
               onClick={() => {
                 setTimelinePlaying(false);
                 setWorkspaceTab('studio');
               }}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
+              className={`h-7 inline-flex items-center justify-center gap-1 rounded-md px-2 text-[11px] font-semibold leading-none transition cursor-pointer ${
                 workspaceTab === 'studio'
-                  ? 'bg-white text-[#1A1917] shadow-xs'
+                  ? 'bg-[#0D9488] text-white shadow-xs'
                   : 'text-[#6D675F] hover:text-[#1A1917]'
               }`}
             >
-              <Sliders className="w-3 h-3" />
+              <Sliders className="w-3 h-3 shrink-0" />
               <span>Studio</span>
             </button>
             <button
               type="button"
+              title="Dựng hoạt ảnh Timeline NLE"
               onClick={() => {
                 setActiveMotion(null);
                 setWorkspaceTab('timeline');
               }}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
+              className={`h-7 inline-flex items-center justify-center gap-1 rounded-md px-2 text-[11px] font-semibold leading-none transition cursor-pointer ${
                 workspaceTab === 'timeline'
                   ? 'bg-[#254EDB] text-white shadow-xs'
                   : 'text-[#6D675F] hover:text-[#1A1917]'
               }`}
             >
-              <Film className="w-3 h-3" />
+              <Film className="w-3 h-3 shrink-0" />
               <span>Timeline</span>
             </button>
+            <button
+              type="button"
+              title="Hậu kỳ (Bake Physics, Linter, Seed) & Xuất hàng loạt chuẩn DaVinci"
+              onClick={() => {
+                setActiveMotion(null);
+                setWorkspaceTab('deliver');
+              }}
+              className={`h-7 inline-flex items-center justify-center gap-1 rounded-md px-2 text-[11px] font-semibold leading-none transition cursor-pointer ${
+                workspaceTab === 'deliver'
+                  ? 'bg-[#E85D2A] text-white shadow-xs'
+                  : 'text-[#6D675F] hover:text-[#1A1917]'
+              }`}
+            >
+              <Rocket className="w-3 h-3 shrink-0" />
+              <span>Xuất</span>
+            </button>
+          </div>
+
+          {/* 1-Click Dark Studio / Light Atelier Theme Toggle */}
+          <button
+            type="button"
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            title={theme === 'dark' ? 'Chuyển sang giao diện Sáng (Light Atelier)' : 'Chuyển sang giao diện Tối (Dark Studio)'}
+            className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-[#E2DDD3] bg-[#FAF8F4] hover:border-[#254EDB]/40 hover:text-[#254EDB] text-[#3B3834] transition cursor-pointer shrink-0"
+          >
+            {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+
+          {/* Help & Shortcuts Modal Trigger */}
+          <button
+            type="button"
+            onClick={() => setHelpOpen(true)}
+            title="Phím tắt & Hướng dẫn thao tác (?)"
+            className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-[#E2DDD3] bg-[#FAF8F4] hover:border-[#254EDB]/40 hover:text-[#254EDB] text-[#3B3834] transition cursor-pointer shrink-0"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Workspace Dock & Auto-Fit Layout Menu (Desktop lg+) */}
+          <div className="relative hidden lg:block" ref={layoutMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setFileMenuOpen(false);
+                setLangMenuOpen(false);
+                setLayoutMenuOpen((v) => !v);
+              }}
+              title="Bố cục không gian làm việc (kéo thả vùng, tự căn chỉnh, đặt lại)"
+              className={`h-8 inline-flex items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium whitespace-nowrap leading-none transition cursor-pointer ${
+                layoutMenuOpen
+                  ? 'border-[#254EDB] bg-[#254EDB]/10 text-[#254EDB]'
+                  : 'border-[#E2DDD3] bg-[#FAF8F4] hover:border-[#254EDB]/40 hover:text-[#254EDB] text-[#3B3834]'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">Bố cục</span>
+            </button>
+            {layoutMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-[#DFD9CE] bg-white p-1.5 shadow-xl z-50 text-left space-y-0.5">
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[#8C867C]">
+                  Bố cục Workspace
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    autoFitLayout();
+                    setLayoutMenuOpen(false);
+                    showToast('Đã tự căn chỉnh kích thước các vùng theo màn hình');
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#1A1917] hover:bg-[#EEF2FD] hover:text-[#254EDB] transition cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Tự căn chỉnh theo màn hình</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (workspaceTab === 'timeline' && timelineLayout !== 'classic') {
+                      togglePortraitSwapTop();
+                    } else {
+                      swapSidebars();
+                    }
+                    setLayoutMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#1A1917] hover:bg-[#EEF2FD] hover:text-[#254EDB] transition cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                  <span>Hoán đổi cột Trái ↔ Phải</span>
+                </button>
+                {(workspaceTab === 'studio' || timelineLayout === 'classic') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleStageFocus();
+                      setLayoutMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#1A1917] hover:bg-[#EEF2FD] hover:text-[#254EDB] transition cursor-pointer"
+                  >
+                    {dock.collapsedTools && dock.collapsedParams ? (
+                      <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <PanelLeftClose className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {dock.collapsedTools && dock.collapsedParams
+                        ? 'Mở lại 2 bảng bên'
+                        : 'Tập trung Sân khấu (Thu gọn 2 bên)'}
+                    </span>
+                  </button>
+                )}
+                {workspaceTab === 'timeline' && (
+                  <>
+                    <div className="my-1 border-t border-[#ECE7DE]" />
+                    <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#8C867C]">
+                      Vị trí Timeline
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 px-1.5 py-1">
+                      {(
+                        [
+                          { id: 'classic', label: 'Dưới' },
+                          { id: 'portrait-right', label: 'Trái' },
+                          { id: 'portrait-left', label: 'Phải' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            handleChangeTimelineLayout(opt.id);
+                            setLayoutMenuOpen(false);
+                          }}
+                          className={`rounded-md py-1 text-[11px] font-semibold border transition cursor-pointer ${
+                            timelineLayout === opt.id
+                              ? 'border-[#254EDB] bg-[#EEF2FD] text-[#254EDB]'
+                              : 'border-[#E2DDD3] bg-[#FAF8F4] text-[#4C4843] hover:border-[#254EDB]/40'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                <div className="my-1 border-t border-[#ECE7DE]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetLayout();
+                    if (workspaceTab === 'timeline') handleChangeTimelineLayout('portrait-right');
+                    setLayoutMenuOpen(false);
+                    showToast('Đã khôi phục bố cục mặc định');
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#5C5750] hover:bg-[#F4F1EA] hover:text-[#1A1917] transition cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>Đặt lại bố cục mặc định</span>
+                </button>
+                <p className="px-2 pt-1 text-[10px] text-[#8C867C] leading-snug">
+                  Mẹo: Kéo thanh tiêu đề từng vùng để đổi vị trí · Double-click rãnh chia để tự căn chỉnh.
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="hidden 2xl:flex items-center gap-1.5 rounded-md border border-[#E5E0D6] bg-[#FAF8F4] px-2 py-1 font-mono-num text-[11px] text-[#4C4843]">
@@ -3316,123 +4458,183 @@ export default function App() {
         </div>
       </header>
 
-      {/* MAIN WORKSPACE: Supports Classic 3-Column (Studio / Timeline Classic) & Resizable Portrait Split (Timeline) */}
-      <div ref={workspaceContainerRef} className="flex-1 flex min-h-0 overflow-hidden">
-        {/* LEFT RAIL (Classic Studio OR Classic Timeline) */}
-        {(workspaceTab === 'studio' || timelineLayout === 'classic') &&
-          (workspaceTab === 'timeline' ? (
-            <TimelineSidebar
-              className="hidden lg:flex w-[252px] shrink-0 h-full bg-[#FAF8F4] border-r border-[#E4DFD5] flex-col z-20"
-              currentTime={timelineTime}
-              fps={fps}
-              settings={settings}
-              snapSec={snapSec}
-              autoCreateClip={autoCreateClip}
-              customPins={model.customPins || []}
-              showRigPins={showRigPins}
-              placingRigPin={placingRigPin}
-              selectedPinId={selectedPinId}
-              showSafeFrame={showSafeFrame}
-              onToggleSafeFrame={() => setShowSafeFrame((v) => !v)}
-              macros={macros}
-              onChangeSnap={setSnapSec}
-              onToggleAutoCreateClip={() => setAutoCreateClip((v) => !v)}
-              onToggleSetting={toggleSetting}
-              onChangeBackground={(bg) => setSettings((s) => ({ ...s, background: bg }))}
-              onResetCamera={() => setResetCameraTrigger((n) => n + 1)}
-              onInsertPreset={handleInsertPresetClips}
-              onToggleShowRigPins={() => setShowRigPins((v) => !v)}
-              onTogglePlacingRigPin={() => setPlacingRigPin((v) => !v)}
-              onSelectRigPin={setSelectedPinId}
-              onUpdateRigPin={handleUpdateRigPin}
-              onDeleteRigPin={handleDeleteRigPin}
-              parts={model.parts}
-              onMirrorDuplicatePin={handleMirrorDuplicatePin}
-              onKeyPinToTimeline={handleKeyPinToTimeline}
-              onSaveMacro={handleSaveMacro}
-              onInsertMacro={handleInsertMacro}
-              onDeleteMacro={handleDeleteMacro}
-              renderPartsRail={() => (
-                <PartsLayerRail
-                  className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
-                  model={model}
-                  historyRecords={historyRecords}
-                  loadingRecordId={loadingRecordId}
-                  highlightedPartId={highlightedPartId}
-                  hasApiKey={hasApiKey}
-                  onTogglePartVisible={handleTogglePartVisible}
-onUpdatePartTint={handleUpdatePartTint}
-                  onChangePartBlendMode={handleChangePartBlendMode}
-                  onMovePartZ={handleMovePartZ}
-                  onHighlightPart={setHighlightedPartId}
-                  onRegeneratePart={handleRegeneratePart}
-                  onOpenCreator={() => {
-                    setSelectedDraftForCreator(null);
-                    setCreatorOpen(true);
-                  }}
-                  onSelectHistoryRecord={handleSelectHistoryRecord}
-                  onSelectPreset={handleSelectPreset}
-                  onOpenHistory={() => setHistoryOpen(true)}
-                  onQuickImport={() => importInputRef.current?.click()}
-                  onImportPsdLive={handleImportPsdLive}
-                  onImportFolderLive={handleImportFolderLive}
-                  liveLinkStatus={liveLinkStatus}
-                  onLiveReloadNow={handleLiveReloadNow}
-                  onToggleLiveWatch={handleToggleLiveWatch}
-                  onDisconnectLiveLink={() => disconnectLiveLink(false)}
-                  onSelectVariant={handleSelectVariant}
-                  onChangePartRole={handleChangePartRole}
-                  onReplacePartImage={handleReplacePartImage}
-                />
-              )}
-            />
-          ) : (
-            <PartsLayerRail
-              className="hidden lg:flex w-[268px] shrink-0 h-full bg-[#FAF8F4] border-r border-[#E4DFD5] flex-col z-20"
-              model={model}
-              historyRecords={historyRecords}
-              loadingRecordId={loadingRecordId}
-              highlightedPartId={highlightedPartId}
-              hasApiKey={hasApiKey}
-              onTogglePartVisible={handleTogglePartVisible}
-onUpdatePartTint={handleUpdatePartTint}
-                  onChangePartBlendMode={handleChangePartBlendMode}
-              onMovePartZ={handleMovePartZ}
-              onHighlightPart={setHighlightedPartId}
-              onRegeneratePart={handleRegeneratePart}
-              onOpenCreator={() => {
-                setSelectedDraftForCreator(null);
-                setCreatorOpen(true);
-              }}
-              onSelectHistoryRecord={handleSelectHistoryRecord}
-              onSelectPreset={handleSelectPreset}
-              onOpenHistory={() => setHistoryOpen(true)}
-              onQuickImport={() => importInputRef.current?.click()}
-              onImportPsdLive={handleImportPsdLive}
-              onImportFolderLive={handleImportFolderLive}
-              liveLinkStatus={liveLinkStatus}
-              onLiveReloadNow={handleLiveReloadNow}
-              onToggleLiveWatch={handleToggleLiveWatch}
-              onDisconnectLiveLink={() => disconnectLiveLink(false)}
-              onSelectVariant={handleSelectVariant}
-              onChangePartRole={handleChangePartRole}
-              onReplacePartImage={handleReplacePartImage}
-            />
-          ))}
+      {/* MAIN WORKSPACE: Top Dockable Row + Decoupled 100% Full-Width Bottom Timeline */}
+      <div
+        ref={workspaceContainerRef}
+        className="flex-1 flex flex-col min-h-0 overflow-hidden"
+        style={
+          {
+            '--ws-tools-w': `${dock.toolsWidthPx}px`,
+            '--ws-params-w': `${dock.paramsWidthPx}px`,
+            '--ws-sub-left-w': `${dock.portraitSubLeftPx}px`,
+            '--ws-tl-h': `${dock.timelineHeightPx}px`,
+            '--ws-tl-split': `${dock.timelineSplitPct}%`,
+          } as React.CSSProperties
+        }
+      >
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* DELIVER TAB LEFT SETTINGS COLUMN (Persistent Stage stays mounted at center!) */}
+        {isDeliverTab && (
+          <DeliverWorkspace
+            section="left"
+            durationSec={timelineProject.durationSec}
+            projectSeed={timelineProject.seed ?? 42}
+            onChangeSeed={(seed) => updateTimelineProject((prev) => ({ ...prev, seed }))}
+            exportFraming={exportFraming}
+            onChangeExportFraming={handleChangeExportFraming}
+            exportResolution={exportResolution}
+            onChangeExportResolution={handleChangeExportResolution}
+            showSafeFrame={showSafeFrame}
+            onToggleSafeFrame={() => setShowSafeFrame((v) => !v)}
+            seamlessLoopExport={seamlessLoopExport}
+            onToggleSeamlessLoop={() => setSeamlessLoopExport((v) => !v)}
+            isPhysicsBaked={isPhysicsBaked}
+            physicsMix={params.physicsMix ?? 1}
+            onChangePhysicsMix={(mix) => handleParamChange('physicsMix', mix)}
+            onBakePhysics={handleBakePhysics}
+            onClearBakedPhysics={handleClearBakedPhysics}
+            hasAudio={Boolean(audioTrack)}
+            audioName={audioTrack?.name ?? null}
+            audioMuted={audioConfig.muted}
+            audioVolume={audioConfig.volume}
+            onToggleAudioMuted={() => setAudioConfig((p) => ({ ...p, muted: !p.muted }))}
+            onChangeAudioVolume={(vol) => setAudioConfig((p) => ({ ...p, volume: vol, muted: false }))}
+            lintReport={lintReport}
+            onRunLinter={handleRunLinter}
+            onSeekToSec={handleTimelineSeek}
+            batchShots={batchShots}
+            batchExportProgress={batchExportProgress}
+            ffmpegStatus={ffmpegStatus}
+            isTimelineRecording={isTimelineRecording}
+            pngExportProgress={pngExportProgress}
+            onExportNow={handleRecordTimeline}
+            onAddWorkAreaToBatch={handleAddWorkAreaToBatch}
+            onRemoveBatchShot={(id) => setBatchShots((prev) => prev.filter((s) => s.id !== id))}
+            onUpdateBatchShotFormat={(id, format) =>
+              setBatchShots((prev) => prev.map((s) => (s.id === id ? { ...s, format } : s)))
+            }
+            onRunBatchExport={handleRunBatchExport}
+          />
+        )}
+
+        {/* EDGE DROP STRIP WHEN LEFT GROUP IS EMPTY DURING TAB DRAG (After Effects Split-Out) */}
+        {isThreeColDesktop && !isNarrowTwoPanel && dock.leftTabs.length === 0 && draggingDockTab && (
+          <div
+            style={{ order: toolsOrder }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = 'move';
+            }}
+            onDrop={(e) => handleGroupTabDrop('left', e)}
+            className="hidden lg:flex w-10 shrink-0 h-full border-r-2 border-dashed border-[#254EDB] bg-[#EEF2FD]/85 items-center justify-center z-30"
+          >
+            <span className="text-[10px] font-bold text-[#254EDB] [writing-mode:vertical-rl] rotate-180">
+              Thả tách cột
+            </span>
+          </div>
+        )}
+
+        {/* LEFT TABBED DOCK GROUP (After Effects style: merge/split tabs, hidden in narrow 2-panel mode) */}
+        {isThreeColDesktop && !isNarrowTwoPanel && dock.leftTabs.length > 0 && (
+          <div
+            style={{
+              order: toolsOrder,
+              width: dock.collapsedTools ? '30px' : 'var(--ws-tools-w)',
+            }}
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes(DOCK_TAB_MIME)) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+              }
+              handleDockDragOver('tools', e);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node) && dockHoverZone === 'tools') {
+                setDockHoverZone(null);
+              }
+            }}
+            onDrop={(e) => {
+              if (handleGroupTabDrop('left', e)) return;
+              handleDockDrop('tools', e);
+            }}
+            className="hidden lg:flex relative shrink-0 h-full bg-[#FAF8F4] border-x border-[#E4DFD5] flex-col z-20 overflow-hidden"
+          >
+            {renderDockDropOverlay('tools', TAB_LABELS[dock.activeLeftTab])}
+            {dock.collapsedTools ? (
+              <button
+                type="button"
+                onClick={() => toggleCollapse('tools')}
+                title="Mở lại nhóm bảng trái"
+                className="flex-1 flex flex-col items-center justify-start pt-2.5 gap-2 bg-[#F4F1EA] hover:bg-[#EEF2FD] text-[#66615B] hover:text-[#254EDB] transition cursor-pointer"
+              >
+                <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[10px] font-semibold uppercase tracking-wider [writing-mode:vertical-rl] rotate-180">
+                  {TAB_LABELS[dock.activeLeftTab]}
+                </span>
+              </button>
+            ) : (
+              <>
+                {renderTabGroupStrip('left', dock.leftTabs, dock.activeLeftTab)}
+                {renderToolTabContent(dock.activeLeftTab)}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* DYNAMIC 3-COLUMN SPLITTERS (Zero-re-render 60fps CSS-var drag · Double-click to auto-fit) */}
+        {isThreeColDesktop && splitter01Kind && (
+          <div
+            style={{ order: 1 }}
+            title="Kéo để chỉnh độ rộng · Double-click để tự căn chỉnh"
+            onPointerDown={(e) => startSplitterDrag(splitter01Kind, e)}
+            onDoubleClick={() => resetSplitterToAutoFit(splitter01Kind.type)}
+            className="hidden lg:block w-1.5 shrink-0 h-full bg-[#EAE5DC] hover:bg-[#254EDB]/45 active:bg-[#254EDB]/70 cursor-col-resize transition-colors z-30"
+          />
+        )}
+        {isThreeColDesktop && splitter12Kind && (
+          <div
+            style={{ order: 3 }}
+            title="Kéo để chỉnh độ rộng · Double-click để tự căn chỉnh"
+            onPointerDown={(e) => startSplitterDrag(splitter12Kind, e)}
+            onDoubleClick={() => resetSplitterToAutoFit(splitter12Kind.type)}
+            className="hidden lg:block w-1.5 shrink-0 h-full bg-[#EAE5DC] hover:bg-[#254EDB]/45 active:bg-[#254EDB]/70 cursor-col-resize transition-colors z-30"
+          />
+        )}
 
         {/* PORTRAIT SPLIT CONTROLS + TIMELINE DECK (Timeline tab in Portrait Right or Portrait Left, lg+ only) */}
         {workspaceTab === 'timeline' && timelineLayout !== 'classic' && isDesktopLg && (
           <>
             <div
-              style={{ width: `${timelineSplitPct}%` }}
+              style={{
+                width: 'var(--ws-tl-split)',
+                order: timelineLayout === 'portrait-left' ? 4 : 0,
+              }}
               className={`hidden lg:flex shrink-0 h-full min-w-[380px] flex-col bg-[#FAF8F4] overflow-hidden z-20 ${
-                timelineLayout === 'portrait-left' ? 'order-3 border-l border-[#E4DFD5]' : 'order-1 border-r border-[#E4DFD5]'
+                timelineLayout === 'portrait-left' ? 'border-l border-[#E4DFD5]' : 'border-r border-[#E4DFD5]'
               }`}
             >
-              {/* Top Half: Presets/Pins/Parts + Rig Params Side-by-Side */}
+              {/* Top Half: Presets/Pins/Parts + Rig Params Side-by-Side (Resizable & Swappable) */}
               <div className="flex-1 min-h-0 flex overflow-hidden">
-                <TimelineSidebar
-                  className="flex w-[228px] shrink-0 h-full bg-[#FAF8F4] border-r border-[#E4DFD5] flex-col"
+                <div
+                  style={{
+                    width: 'var(--ws-sub-left-w)',
+                    order: dock.portraitSwapTop ? 2 : 0,
+                  }}
+                  onDragOver={(e) => handleDockDragOver('tools', e)}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node) && dockHoverZone === 'tools') {
+                      setDockHoverZone(null);
+                    }
+                  }}
+                  onDrop={(e) => handleDockDrop('tools', e)}
+                  className="relative flex shrink-0 h-full bg-[#FAF8F4] flex-col overflow-hidden"
+                >
+                  {renderDockDropOverlay('tools', 'Công cụ')}
+                  {renderDockHeader('tools', 'Công cụ & Bộ phận')}
+                  <TimelineSidebar
+                    className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
                   currentTime={timelineTime}
                   fps={fps}
                   settings={settings}
@@ -3469,12 +4671,15 @@ onUpdatePartTint={handleUpdatePartTint}
                       historyRecords={historyRecords}
                       loadingRecordId={loadingRecordId}
                       highlightedPartId={highlightedPartId}
+                      selectedPartId={selectedPartId}
                       hasApiKey={hasApiKey}
                       onTogglePartVisible={handleTogglePartVisible}
 onUpdatePartTint={handleUpdatePartTint}
                   onChangePartBlendMode={handleChangePartBlendMode}
                       onMovePartZ={handleMovePartZ}
+                  onReorderPart={handleReorderPart}
                       onHighlightPart={setHighlightedPartId}
+                      onSelectPart={setSelectedPartId}
                       onRegeneratePart={handleRegeneratePart}
                       onOpenCreator={() => {
                         setSelectedDraftForCreator(null);
@@ -3496,11 +4701,39 @@ onUpdatePartTint={handleUpdatePartTint}
                     />
                   )}
                 />
-                <ParamSidebar
-                  className="flex flex-1 min-w-0 h-full bg-[#FAF8F4] flex-col"
+                </div>
+                <div
+                  style={{ order: 1 }}
+                  title="Kéo để chỉnh độ rộng · Double-click để tự căn chỉnh"
+                  onPointerDown={(e) =>
+                    startSplitterDrag(
+                      { type: 'portrait-sub', sign: dock.portraitSwapTop ? -1 : 1 },
+                      e
+                    )
+                  }
+                  onDoubleClick={() => resetSplitterToAutoFit('portrait-sub')}
+                  className="w-1.5 shrink-0 h-full bg-[#EAE5DC] hover:bg-[#254EDB]/45 active:bg-[#254EDB]/70 cursor-col-resize transition-colors z-20"
+                />
+                <div
+                  style={{ order: dock.portraitSwapTop ? 0 : 2 }}
+                  onDragOver={(e) => handleDockDragOver('params', e)}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node) && dockHoverZone === 'params') {
+                      setDockHoverZone(null);
+                    }
+                  }}
+                  onDrop={(e) => handleDockDrop('params', e)}
+                  className="relative flex flex-1 min-w-0 h-full bg-[#FAF8F4] flex-col overflow-hidden"
+                >
+                  {renderDockDropOverlay('params', 'Tham số')}
+                  {renderDockHeader('params', 'Tham số & Hiệu ứng')}
+                  <ParamSidebar
+                    className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
                   params={sidebarParams}
                   liveParams={liveParams}
                   onParamChange={handleParamChange}
+                  onParamDragStart={handleParamDragStart}
+                  onParamDragEnd={handleParamDragEnd}
                   onResetParams={handleResetParams}
                   activeClipBadge={activeClipBadge}
                   preferManualReadout
@@ -3531,21 +4764,27 @@ onUpdatePartTint={handleUpdatePartTint}
                   onUpdateSticker={handleUpdateSticker}
                   onRemoveSticker={handleRemoveSticker}
                 />
+                </div>
               </div>
 
-              {/* Draggable Horizontal Splitter for Timeline Height */}
+              {/* Draggable Horizontal Splitter for Timeline Height (Double-click to auto-fit) */}
               <div
+                title="Kéo để chỉnh chiều cao Timeline · Double-click để tự căn chỉnh"
                 onPointerDown={(e) => {
                   setIsTimelineExpanded(false);
-                  splitterDragRef.current = { kind: 'h', startPos: e.clientY, origVal: timelineHeightPx };
+                  startSplitterDrag({ type: 'timeline-h' }, e);
                 }}
-                className="h-1.5 shrink-0 bg-[#EAE5DC] hover:bg-[#254EDB]/45 cursor-row-resize transition-colors"
+                onDoubleClick={() => {
+                  setIsTimelineExpanded(false);
+                  resetSplitterToAutoFit('timeline-h');
+                }}
+                className="h-1.5 shrink-0 bg-[#EAE5DC] hover:bg-[#254EDB]/45 active:bg-[#254EDB]/70 cursor-row-resize transition-colors"
               />
 
               {/* Bottom Half: Full-Width Timeline Panel */}
               <div
-                style={{ height: isTimelineExpanded ? '66%' : `${timelineHeightPx}px` }}
-                className="shrink-0 min-h-[175px] flex flex-col overflow-hidden"
+                style={{ height: isTimelineExpanded ? '66%' : 'var(--ws-tl-h)' }}
+                className="shrink-0 min-h-[170px] flex flex-col overflow-hidden"
               >
                 <TimelinePanel
                   project={timelineProject}
@@ -3583,11 +4822,12 @@ onUpdatePartTint={handleUpdatePartTint}
                   onSelectClip={setSelectedClipId}
                   onUndo={handleTimelineUndo}
                   onRedo={handleTimelineRedo}
-                  onLoadAudioFile={handleLoadAudioFile}
+                  onLoadAudioFile={handleOpenAudioTrimModal}
                   onClearAudio={() => {
                     loadedAudioFileRef.current = null;
                     audioPlayerRef.current.stop();
                     setAudioTrack(null);
+                    setAudioConfig({ startSec: 0, volume: 1, fadeInSec: 0, fadeOutSec: 0, muted: false });
                   }}
                   onAutoPopFromAudio={handleAutoPopFromAudio}
                   onChangeLayoutMode={handleChangeTimelineLayout}
@@ -3619,30 +4859,49 @@ onUpdatePartTint={handleUpdatePartTint}
                   videoToRigProgress={videoToRigProgress}
                   onExtractVideoToRig={handleExtractVideoToRig}
                   onImportMotionBlueprint={handleImportMotionBlueprint}
+                  audioConfig={audioConfig}
+                  onUpdateAudioConfig={(patch) => setAudioConfig((prev) => ({ ...prev, ...patch }))}
+                  onReopenAudioTrim={handleReopenAudioTrim}
+                  onQuickInsertFromContext={handleQuickInsertFromContext}
                 />
               </div>
             </div>
 
             {/* Draggable Vertical Splitter between Controls+Timeline & Portrait Preview */}
             <div
-              onPointerDown={(e) => {
-                splitterDragRef.current = { kind: 'v', startPos: e.clientX, origVal: timelineSplitPct };
-              }}
-              className="hidden lg:block w-1.5 shrink-0 h-full bg-[#EAE5DC] hover:bg-[#254EDB]/45 cursor-col-resize transition-colors order-2 z-30"
+              style={{ order: 2 }}
+              title="Kéo để chỉnh tỷ lệ chia · Double-click để tự căn chỉnh"
+              onPointerDown={(e) =>
+                startSplitterDrag({ type: 'timeline-split', layout: timelineLayout }, e)
+              }
+              onDoubleClick={() => resetSplitterToAutoFit('timeline-split')}
+              className="hidden lg:block w-1.5 shrink-0 h-full bg-[#EAE5DC] hover:bg-[#254EDB]/45 active:bg-[#254EDB]/70 cursor-col-resize transition-colors z-30"
             />
           </>
         )}
 
-        {/* PERSISTENT LIVE2D STAGE (Never unmounts across Studio / Portrait Right / Portrait Left / Classic!) */}
+        {/* PERSISTENT LIVE2D STAGE (Never unmounts across Studio / Portrait Right / Portrait Left / Classic / Dock Reorder!) */}
         <main
-          className={`relative flex-1 h-full min-w-0 overflow-hidden flex flex-col ${
-            workspaceTab === 'timeline' && timelineLayout === 'portrait-left'
-              ? 'order-1'
-              : workspaceTab === 'timeline' && timelineLayout === 'portrait-right'
-                ? 'order-3'
-                : ''
-          }`}
+          style={{
+            order: isDeliverTab
+              ? 2
+              : workspaceTab === 'timeline' && timelineLayout !== 'classic' && isDesktopLg
+                ? timelineLayout === 'portrait-left'
+                  ? 0
+                  : 4
+                : stageOrder,
+          }}
+          onDragOver={(e) => handleDockDragOver('stage', e)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node) && dockHoverZone === 'stage') {
+              setDockHoverZone(null);
+            }
+          }}
+          onDrop={(e) => handleDockDrop('stage', e)}
+          className="relative flex-1 h-full min-w-0 overflow-hidden flex flex-col"
         >
+          {renderDockDropOverlay('stage', 'Sân khấu')}
+          {renderDockHeader('stage', 'Sân khấu (Stage)')}
           {/* Interactive Live2D Canvas Area */}
           <div className="relative flex-1 min-h-0 w-full overflow-hidden">
             <Live2DStage
@@ -3655,10 +4914,10 @@ onUpdatePartTint={handleUpdatePartTint}
               highlightedPartId={highlightedPartId}
               resetCameraTrigger={resetCameraTrigger}
               onFpsUpdate={setFps}
-              onEffectiveParamsSample={workspaceTab === 'timeline' && timelinePlaying ? undefined : setLiveParams}
+              onEffectiveParamsSample={isTimelineContext && timelinePlaying ? undefined : setLiveParams}
               onLandmarksChange={handleLandmarksChange}
               onMotionComplete={() => setActiveMotion(null)}
-              timelineActive={workspaceTab === 'timeline'}
+              timelineActive={isTimelineContext}
               timelineParamsRef={timelineParamsRef}
               timelineVisibilityRef={timelineVisibilityRef}
               timelineZOverridesRef={timelineZOverridesRef}
@@ -3672,14 +4931,14 @@ onUpdatePartTint={handleUpdatePartTint}
               onSelectRigPin={setSelectedPinId}
               onPlaceRigPin={handlePlaceRigPin}
               onUpdateRigPin={handleUpdateRigPin}
-              showSafeFrame={workspaceTab === 'timeline' && showSafeFrame}
+              showSafeFrame={isTimelineContext && showSafeFrame}
               exportFraming={exportFraming}
               referenceBg={referenceBg}
               onionSkinGhostsRef={onionSkinGhostsRef}
               isPuppetRecording={isPuppetRecording}
               onPuppetFrameSample={handlePuppetFrameSample}
               bakedPhysicsRef={bakedPhysicsRef}
-              timelineSeed={timelineProject.seed ?? 1337}
+              timelineSeed={timelineProject.seed ?? 42}
             />
 
             {/* Floating Live Recording Control Bar (pure UI overlay, never baked into exported video) */}
@@ -3713,21 +4972,7 @@ onUpdatePartTint={handleUpdatePartTint}
 
             {/* Subtle top-left interaction legend (Desktop) + live autonomous performance pill */}
             <div className="pointer-events-none absolute top-3 left-3 sm:top-4 sm:left-4 z-20 flex items-center gap-2 flex-wrap max-w-[78%] sm:max-w-none">
-              <div
-                className={`hidden md:inline-flex items-center gap-2 rounded-md px-2.5 py-1 text-[10.5px] backdrop-blur-sm border ${
-                  settings.background === 'ink'
-                    ? 'bg-black/40 border-white/10 text-zinc-300'
-                    : 'bg-white/75 border-[#E2DDD3] text-[#66615B]'
-                }`}
-              >
-                <span>{t('hud.dragLook')}</span>
-                <span className="opacity-40">·</span>
-                <span>{t('hud.clickBounce')}</span>
-                <span className="opacity-40">·</span>
-                <span>{t('hud.wheelZoom')}</span>
-                <span className="opacity-40">·</span>
-                <span>{t('hud.dropPaste')}</span>
-              </div>
+            {/* Stage interaction hints moved cleanly to Help (?) modal */}
               {settings.autoIdle && idleActCombo && !isRecording && (
                 <div
                   className={`inline-flex items-center gap-1.5 rounded-md px-2 sm:px-2.5 py-1 text-[10px] sm:text-[10.5px] font-medium backdrop-blur-sm border transition-all ${
@@ -3902,87 +5147,7 @@ onUpdatePartTint={handleUpdatePartTint}
             )}
           </div>
 
-          {/* CLASSIC TIMELINE BOTTOM DOCK (when in Classic layout OR < lg viewport — never dual-mounted!) */}
-          {workspaceTab === 'timeline' && (timelineLayout === 'classic' || !isDesktopLg) && (
-            <div
-              style={{ height: isTimelineExpanded ? '55%' : `${timelineHeightPx}px` }}
-              className="flex shrink-0 min-h-[180px] flex-col overflow-hidden"
-            >
-              <TimelinePanel
-                project={timelineProject}
-                currentTime={timelineTime}
-                isPlaying={timelinePlaying}
-                isLooping={timelineLoop}
-                isTimelineRecording={isTimelineRecording}
-                pngExportProgress={pngExportProgress}
-                exportFraming={exportFraming}
-                exportResolution={exportResolution}
-                selectedClipId={selectedClipId}
-                  selectedTrackId={selectedTrackId}
-                  onSelectTrack={setSelectedTrackId}
-                  onDropPresetAt={handleDropPresetAt}
-                  onDropMacroAt={handleDropMacroAt}
-                currentParams={sidebarParams}
-                snapSec={snapSec}
-                canUndo={undoRedoState.canUndo}
-                canRedo={undoRedoState.canRedo}
-                audioTrack={audioTrack}
-                layoutMode={timelineLayout}
-                isExpanded={isTimelineExpanded}
-                playheadBarRef={playheadBarRef}
-                  timecodeTextRef={timecodeTextRef}
-                  timelineScrollRef={timelineScrollRef}
-                  timelineTimeRef={timelineTimeRef}
-                  onPushUndoSnapshot={pushTimelineUndoSnapshot}
-                onChangeProject={updateTimelineProject}
-                onSeek={handleTimelineSeek}
-                onTogglePlay={() => setTimelinePlaying((v) => !v)}
-                onToggleLoop={() => setTimelineLoop((v) => !v)}
-                onRecordTimeline={handleRecordTimeline}
-                onChangeExportFraming={handleChangeExportFraming}
-                onChangeExportResolution={handleChangeExportResolution}
-                onSelectClip={setSelectedClipId}
-                onUndo={handleTimelineUndo}
-                onRedo={handleTimelineRedo}
-                onLoadAudioFile={handleLoadAudioFile}
-                onClearAudio={() => {
-                  loadedAudioFileRef.current = null;
-                  audioPlayerRef.current.stop();
-                  setAudioTrack(null);
-                }}
-                onAutoPopFromAudio={handleAutoPopFromAudio}
-                onChangeLayoutMode={handleChangeTimelineLayout}
-                onToggleExpand={() => setIsTimelineExpanded((v) => !v)}
-                parts={model.parts}
-                customPins={model.customPins || []}
-                seamlessLoopExport={seamlessLoopExport}
-                onToggleSeamlessLoopExport={() => setSeamlessLoopExport((v) => !v)}
-                onCopyTimeline={handleCopyTimeline}
-                onPasteTimeline={handlePasteTimeline}
-                isPuppetRecording={isPuppetRecording}
-                puppetPrecision={puppetPrecision}
-                onChangePuppetPrecision={setPuppetPrecision}
-                onTogglePuppetRecord={handleTogglePuppetRecord}
-                onMultiBandAudioReactive={handleMultiBandAudioReactive}
-                stickers={model.stickers}
-                lintReport={lintReport}
-                onRunLinter={handleRunLinter}
-                onClearLintReport={() => setLintReport(null)}
-                batchShots={batchShots}
-                onChangeBatchShots={setBatchShots}
-                onRunBatchExport={handleRunBatchExport}
-                batchExportProgress={batchExportProgress}
-                ffmpegStatus={ffmpegStatus}
-                onCheckFfmpegStatus={handleCheckFfmpegStatus}
-                isPhysicsBaked={isPhysicsBaked}
-                onBakePhysics={handleBakePhysics}
-                onClearBakedPhysics={handleClearBakedPhysics}
-                videoToRigProgress={videoToRigProgress}
-                onExtractVideoToRig={handleExtractVideoToRig}
-                onImportMotionBlueprint={handleImportMotionBlueprint}
-              />
-            </div>
-          )}
+          {/* Bottom Timeline moved outside <main> to span 100% Full Width decoupled from Stage */}
 
           {/* MOBILE BOTTOM CONTROL DOCK + TOOL BAR (< md) */}
           <div
@@ -4117,41 +5282,224 @@ onUpdatePartTint={handleUpdatePartTint}
           </div>
         </main>
 
-        {/* RIGHT RAIL (Studio tab OR Classic Timeline layout) */}
-        {(workspaceTab === 'studio' || timelineLayout === 'classic') && (
-          <ParamSidebar
-            className="hidden lg:flex w-[306px] shrink-0 h-full bg-[#FAF8F4] border-l border-[#E4DFD5] flex-col z-20"
-            params={sidebarParams}
-            liveParams={liveParams}
-            onParamChange={handleParamChange}
-            onResetParams={handleResetParams}
-            activeClipBadge={activeClipBadge}
-            preferManualReadout={workspaceTab === 'timeline'}
-            enableDragToTimeline={workspaceTab === 'timeline'}
-            showCameraSection={workspaceTab === 'timeline'}
-            onToggleBindParam={workspaceTab === 'timeline' ? handleToggleBindParam : undefined}
-            customExpressions={customExpressions}
-            onApplyCustomExpression={handleApplyCustomExpression}
-            onSaveCustomExpression={handleSaveCustomExpression}
-            onClearCustomExpression={handleClearCustomExpression}
-            onMirrorPose={handleMirrorPose}
-            onCopyPose={handleCopyPose}
-            onPastePose={handlePastePose}
-            smartLinks={smartLinks}
-            onChangeSmartLinks={handleChangeSmartLinks}
-            postFx={settings.postFx}
-            onChangePostFx={handleChangePostFx}
-            onionSkin={onionSkin}
-            onChangeOnionSkin={setOnionSkin}
-            referenceBg={referenceBg}
-            onLoadReferenceBg={handleLoadReferenceBg}
-            onChangeReferenceBg={handleChangeReferenceBg}
-            onClearReferenceBg={handleClearReferenceBg}
-            stickers={model.stickers}
-            onAddSticker={handleAddSticker}
-            onUpdateSticker={handleUpdateSticker}
-            onRemoveSticker={handleRemoveSticker}
+        {/* EDGE DROP STRIP WHEN RIGHT GROUP IS EMPTY DURING TAB DRAG (After Effects Split-Out) */}
+        {isThreeColDesktop && !isNarrowTwoPanel && dock.rightTabs.length === 0 && draggingDockTab && (
+          <div
+            style={{ order: paramsOrder }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = 'move';
+            }}
+            onDrop={(e) => handleGroupTabDrop('right', e)}
+            className="hidden lg:flex w-10 shrink-0 h-full border-l-2 border-dashed border-[#254EDB] bg-[#EEF2FD]/85 items-center justify-center z-30"
+          >
+            <span className="text-[10px] font-bold text-[#254EDB] [writing-mode:vertical-rl]">
+              Thả tách cột
+            </span>
+          </div>
+        )}
+
+        {/* RIGHT TABBED DOCK GROUP (Consolidates all tabs in narrow 2-panel mode!) */}
+        {isThreeColDesktop && (isNarrowTwoPanel || dock.rightTabs.length > 0) && (() => {
+          const effectiveRightTabs: DockToolTabId[] = isNarrowTwoPanel
+            ? Array.from(new Set([...dock.leftTabs, ...dock.rightTabs]))
+            : dock.rightTabs;
+          const effectiveRightActive: DockToolTabId = effectiveRightTabs.includes(dock.activeRightTab)
+            ? dock.activeRightTab
+            : (effectiveRightTabs[0] ?? 'params');
+          return (
+            <div
+              style={{
+                order: paramsOrder,
+                width: !isNarrowTwoPanel && dock.collapsedParams ? '30px' : 'var(--ws-params-w)',
+              }}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes(DOCK_TAB_MIME)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  return;
+                }
+                handleDockDragOver('params', e);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node) && dockHoverZone === 'params') {
+                  setDockHoverZone(null);
+                }
+              }}
+              onDrop={(e) => {
+                if (handleGroupTabDrop('right', e)) return;
+                handleDockDrop('params', e);
+              }}
+              className="hidden lg:flex relative shrink-0 h-full bg-[#FAF8F4] border-x border-[#E4DFD5] flex-col z-20 overflow-hidden"
+            >
+              {renderDockDropOverlay('params', TAB_LABELS[effectiveRightActive])}
+              {!isNarrowTwoPanel && dock.collapsedParams ? (
+                <button
+                  type="button"
+                  onClick={() => toggleCollapse('params')}
+                  title="Mở lại nhóm bảng phải"
+                  className="flex-1 flex flex-col items-center justify-start pt-2.5 gap-2 bg-[#F4F1EA] hover:bg-[#EEF2FD] text-[#66615B] hover:text-[#254EDB] transition cursor-pointer"
+                >
+                  <PanelRightOpen className="w-3.5 h-3.5 shrink-0" />
+                  <span className="text-[10px] font-semibold uppercase tracking-wider [writing-mode:vertical-rl]">
+                    {TAB_LABELS[effectiveRightActive]}
+                  </span>
+                </button>
+              ) : (
+                <>
+                  {renderTabGroupStrip('right', effectiveRightTabs, effectiveRightActive)}
+                  {renderToolTabContent(effectiveRightActive)}
+                </>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* DELIVER TAB RIGHT COLUMN — Pre-Flight Linter & Render Queue */}
+        {isDeliverTab && (
+          <DeliverWorkspace
+            section="right"
+            durationSec={timelineProject.durationSec}
+            projectSeed={timelineProject.seed ?? 42}
+            onChangeSeed={(seed) => updateTimelineProject((prev) => ({ ...prev, seed }))}
+            exportFraming={exportFraming}
+            onChangeExportFraming={handleChangeExportFraming}
+            exportResolution={exportResolution}
+            onChangeExportResolution={handleChangeExportResolution}
+            showSafeFrame={showSafeFrame}
+            onToggleSafeFrame={() => setShowSafeFrame((v) => !v)}
+            seamlessLoopExport={seamlessLoopExport}
+            onToggleSeamlessLoop={() => setSeamlessLoopExport((v) => !v)}
+            isPhysicsBaked={isPhysicsBaked}
+            physicsMix={params.physicsMix ?? 1}
+            onChangePhysicsMix={(mix) => handleParamChange('physicsMix', mix)}
+            onBakePhysics={handleBakePhysics}
+            onClearBakedPhysics={handleClearBakedPhysics}
+            hasAudio={Boolean(audioTrack)}
+            audioName={audioTrack?.name ?? null}
+            audioMuted={audioConfig.muted}
+            audioVolume={audioConfig.volume}
+            onToggleAudioMuted={() => setAudioConfig((p) => ({ ...p, muted: !p.muted }))}
+            onChangeAudioVolume={(vol) => setAudioConfig((p) => ({ ...p, volume: vol, muted: false }))}
+            lintReport={lintReport}
+            onRunLinter={handleRunLinter}
+            onSeekToSec={handleTimelineSeek}
+            batchShots={batchShots}
+            batchExportProgress={batchExportProgress}
+            ffmpegStatus={ffmpegStatus}
+            isTimelineRecording={isTimelineRecording}
+            pngExportProgress={pngExportProgress}
+            onExportNow={handleRecordTimeline}
+            onAddWorkAreaToBatch={handleAddWorkAreaToBatch}
+            onRemoveBatchShot={(id) => setBatchShots((prev) => prev.filter((s) => s.id !== id))}
+            onUpdateBatchShotFormat={(id, format) =>
+              setBatchShots((prev) => prev.map((s) => (s.id === id ? { ...s, format } : s)))
+            }
+            onRunBatchExport={handleRunBatchExport}
           />
+        )}
+        </div>
+
+        {/* DECOUPLED 100% FULL-WIDTH BOTTOM TIMELINE DOCK (Premiere / DaVinci Standard) */}
+        {workspaceTab === 'timeline' && (timelineLayout === 'classic' || !isDesktopLg) && (
+          <>
+            <div
+              title="Kéo để chỉnh chiều cao Timeline · Double-click để tự căn chỉnh"
+              onPointerDown={(e) => {
+                setIsTimelineExpanded(false);
+                startSplitterDrag({ type: 'timeline-h' }, e);
+              }}
+              onDoubleClick={() => {
+                setIsTimelineExpanded(false);
+                resetSplitterToAutoFit('timeline-h');
+              }}
+              className="hidden lg:block h-1.5 shrink-0 bg-[#EAE5DC] hover:bg-[#254EDB]/45 active:bg-[#254EDB]/70 cursor-row-resize transition-colors z-30"
+            />
+            <div
+              style={{ height: isTimelineExpanded ? '58%' : 'var(--ws-tl-h)' }}
+              className="flex w-full shrink-0 min-h-[180px] flex-col overflow-hidden"
+            >
+              <TimelinePanel
+                project={timelineProject}
+                currentTime={timelineTime}
+                isPlaying={timelinePlaying}
+                isLooping={timelineLoop}
+                isTimelineRecording={isTimelineRecording}
+                pngExportProgress={pngExportProgress}
+                exportFraming={exportFraming}
+                exportResolution={exportResolution}
+                selectedClipId={selectedClipId}
+                selectedTrackId={selectedTrackId}
+                onSelectTrack={setSelectedTrackId}
+                onDropPresetAt={handleDropPresetAt}
+                onDropMacroAt={handleDropMacroAt}
+                currentParams={sidebarParams}
+                snapSec={snapSec}
+                canUndo={undoRedoState.canUndo}
+                canRedo={undoRedoState.canRedo}
+                audioTrack={audioTrack}
+                layoutMode={timelineLayout}
+                isExpanded={isTimelineExpanded}
+                playheadBarRef={playheadBarRef}
+                timecodeTextRef={timecodeTextRef}
+                timelineScrollRef={timelineScrollRef}
+                timelineTimeRef={timelineTimeRef}
+                onPushUndoSnapshot={pushTimelineUndoSnapshot}
+                onChangeProject={updateTimelineProject}
+                onSeek={handleTimelineSeek}
+                onTogglePlay={() => setTimelinePlaying((v) => !v)}
+                onToggleLoop={() => setTimelineLoop((v) => !v)}
+                onRecordTimeline={handleRecordTimeline}
+                onChangeExportFraming={handleChangeExportFraming}
+                onChangeExportResolution={handleChangeExportResolution}
+                onSelectClip={setSelectedClipId}
+                onUndo={handleTimelineUndo}
+                onRedo={handleTimelineRedo}
+                onLoadAudioFile={handleOpenAudioTrimModal}
+                onClearAudio={() => {
+                  loadedAudioFileRef.current = null;
+                  audioPlayerRef.current.stop();
+                  setAudioTrack(null);
+                  setAudioConfig({ startSec: 0, volume: 1, fadeInSec: 0, fadeOutSec: 0, muted: false });
+                }}
+                onAutoPopFromAudio={handleAutoPopFromAudio}
+                onChangeLayoutMode={handleChangeTimelineLayout}
+                onToggleExpand={() => setIsTimelineExpanded((v) => !v)}
+                parts={model.parts}
+                customPins={model.customPins || []}
+                seamlessLoopExport={seamlessLoopExport}
+                onToggleSeamlessLoopExport={() => setSeamlessLoopExport((v) => !v)}
+                onCopyTimeline={handleCopyTimeline}
+                onPasteTimeline={handlePasteTimeline}
+                isPuppetRecording={isPuppetRecording}
+                puppetPrecision={puppetPrecision}
+                onChangePuppetPrecision={setPuppetPrecision}
+                onTogglePuppetRecord={handleTogglePuppetRecord}
+                onMultiBandAudioReactive={handleMultiBandAudioReactive}
+                stickers={model.stickers}
+                lintReport={lintReport}
+                onRunLinter={handleRunLinter}
+                onClearLintReport={() => setLintReport(null)}
+                batchShots={batchShots}
+                onChangeBatchShots={setBatchShots}
+                onRunBatchExport={handleRunBatchExport}
+                batchExportProgress={batchExportProgress}
+                ffmpegStatus={ffmpegStatus}
+                onCheckFfmpegStatus={handleCheckFfmpegStatus}
+                isPhysicsBaked={isPhysicsBaked}
+                onBakePhysics={handleBakePhysics}
+                onClearBakedPhysics={handleClearBakedPhysics}
+                videoToRigProgress={videoToRigProgress}
+                onExtractVideoToRig={handleExtractVideoToRig}
+                onImportMotionBlueprint={handleImportMotionBlueprint}
+                audioConfig={audioConfig}
+                onUpdateAudioConfig={(patch) => setAudioConfig((prev) => ({ ...prev, ...patch }))}
+                onReopenAudioTrim={handleReopenAudioTrim}
+                onQuickInsertFromContext={handleQuickInsertFromContext}
+              />
+            </div>
+          </>
         )}
       </div>
 
@@ -4175,12 +5523,15 @@ onUpdatePartTint={handleUpdatePartTint}
               historyRecords={historyRecords}
               loadingRecordId={loadingRecordId}
               highlightedPartId={highlightedPartId}
+              selectedPartId={selectedPartId}
               hasApiKey={hasApiKey}
               onTogglePartVisible={handleTogglePartVisible}
 onUpdatePartTint={handleUpdatePartTint}
                   onChangePartBlendMode={handleChangePartBlendMode}
               onMovePartZ={handleMovePartZ}
+              onReorderPart={handleReorderPart}
               onHighlightPart={setHighlightedPartId}
+              onSelectPart={setSelectedPartId}
               onRegeneratePart={handleRegeneratePart}
               onOpenCreator={() => {
                 setMobileSheet('none');
@@ -4246,6 +5597,8 @@ onUpdatePartTint={handleUpdatePartTint}
               params={sidebarParams}
               liveParams={liveParams}
               onParamChange={handleParamChange}
+                  onParamDragStart={handleParamDragStart}
+                  onParamDragEnd={handleParamDragEnd}
               onResetParams={handleResetParams}
               activeClipBadge={activeClipBadge}
               preferManualReadout={workspaceTab === 'timeline'}
@@ -4493,6 +5846,20 @@ onUpdatePartTint={handleUpdatePartTint}
         onClose={() => setSettingsOpen(false)}
         onKeySaved={refreshHealth}
       />
+
+      {/* AUDIO TRIM & PREVIEW MODAL */}
+      {pendingAudioTrim && (
+        <AudioTrimModal
+          sourceFile={pendingAudioTrim.file}
+          loadedTrack={pendingAudioTrim.loaded}
+          currentTimelineDurationSec={timelineProject.durationSec}
+          onConfirm={handleConfirmAudioTrim}
+          onCancel={() => setPendingAudioTrim(null)}
+        />
+      )}
+
+      {/* HELP & SHORTCUTS MODAL */}
+      <HelpShortcutsModal open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 }

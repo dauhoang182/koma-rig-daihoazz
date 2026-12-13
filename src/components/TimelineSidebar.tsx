@@ -389,18 +389,18 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
               </h3>
               <span className="font-mono-num text-[9.5px] text-[#9E978D]">@{currentTime.toFixed(2)}s</span>
             </div>
-            <div className="grid grid-cols-2 gap-1">
+            <div className="grid grid-cols-2 gap-1.5">
               {[
-                { id: 'pop', label: 'Pop!', tip: 'Miệng bật O + nhún nhẹ + má hồng (Click hoặc kéo thả xuống Timeline)', cls: 'border-[#E85D2A]/35 bg-[#FFF5F0] text-[#C84314]', fn: () => onInsertPreset([createPopClip(currentTime)], 'track_mouth') },
-                { id: 'pop2', label: 'Pop ×2', tip: '2 nhịp Pop liên tiếp (Click hoặc kéo thả xuống Timeline)', cls: 'border-[#E85D2A]/30 bg-[#FFF8F5] text-[#C84314]', fn: () => onInsertPreset([createPopClip(currentTime), createPopClip(currentTime + 0.48)], 'track_mouth') },
-                { id: 'hip', label: 'Hip Sway', tip: 'Lắc hông trái → phải (Click hoặc kéo thả xuống Timeline)', cls: 'border-[#D97706]/35 bg-[#FFFBEB] text-[#B45309]', fn: () => onInsertPreset(createHipSwayClips(currentTime), 'track_body') },
-                { id: 'zoom', label: 'Zoom Pop', tip: 'Zoom cận + rung nhẹ + bật Pop (Click hoặc kéo thả)', cls: 'border-[#0284C7]/35 bg-[#F0F9FF] text-[#0369A1]', fn: () => onInsertPreset([createZoomPopClip(currentTime)], 'track_mouth') },
-                { id: 'blink', label: 'Blink', tip: 'Chớp 2 mắt nhanh (Click hoặc kéo thả)', cls: 'border-[#0D9488]/30 bg-[#F0FDFA] text-[#0F766E]', fn: () => onInsertPreset([createBlinkClip(currentTime)], 'track_eyes') },
-                { id: 'wink', label: 'Wink L', tip: 'Nháy mắt trái + cười (Click hoặc kéo thả)', cls: 'border-[#0891B2]/30 bg-[#ECFEFF] text-[#0E7490]', fn: () => onInsertPreset([createWinkClip(currentTime)], 'track_eyes') },
-                { id: 'head', label: 'Head Sway', tip: 'Nghiêng đầu + thân mượt (Click hoặc kéo thả)', cls: 'border-[#4F46E5]/30 bg-[#EEF2FF] text-[#3730A3]', fn: () => onInsertPreset([createHeadSwayClip(currentTime)], 'track_body') },
-                { id: 'nod', label: 'Nod', tip: 'Gật đầu bật nảy (Click hoặc kéo thả)', cls: 'border-[#7C3AED]/30 bg-[#F5F3FF] text-[#5B21B6]', fn: () => onInsertPreset([createNodClip(currentTime)], 'track_body') },
-                { id: 'happy', label: 'Happy', tip: 'Nhún vui + mắt cười (Click hoặc kéo thả)', cls: 'border-[#DB2777]/30 bg-[#FDF2F8] text-[#9D174D]', fn: () => onInsertPreset([createHappyBounceClip(currentTime)], 'track_body') },
-                { id: 'wind', label: 'Wind', tip: 'Gió thổi tóc & váy (Click hoặc kéo thả)', cls: 'border-[#059669]/30 bg-[#ECFDF5] text-[#065F46]', fn: () => onInsertPreset([createWindGustClip(currentTime)], 'track_body') },
+                { id: 'pop', label: 'Pop!', tip: 'Miệng bật O + nhún nhẹ + má hồng', dot: '#E85D2A', fn: () => onInsertPreset([createPopClip(currentTime)], 'track_mouth') },
+                { id: 'pop2', label: 'Pop ×2', tip: '2 nhịp Pop liên tiếp', dot: '#E85D2A', fn: () => onInsertPreset([createPopClip(currentTime), createPopClip(currentTime + 0.48)], 'track_mouth') },
+                { id: 'hip', label: 'Hip Sway', tip: 'Lắc hông trái → phải', dot: '#D97706', fn: () => onInsertPreset(createHipSwayClips(currentTime), 'track_body') },
+                { id: 'zoom', label: 'Zoom Pop', tip: 'Zoom cận + rung nhẹ + bật Pop', dot: '#3B82F6', fn: () => onInsertPreset([createZoomPopClip(currentTime)], 'track_mouth') },
+                { id: 'blink', label: 'Blink', tip: 'Chớp 2 mắt nhanh', dot: '#14B8A6', fn: () => onInsertPreset([createBlinkClip(currentTime)], 'track_eyes') },
+                { id: 'wink', label: 'Wink L', tip: 'Nháy mắt trái + cười', dot: '#06B6D4', fn: () => onInsertPreset([createWinkClip(currentTime)], 'track_eyes') },
+                { id: 'head', label: 'Head Sway', tip: 'Nghiêng đầu + thân mượt', dot: '#6366F1', fn: () => onInsertPreset([createHeadSwayClip(currentTime)], 'track_body') },
+                { id: 'nod', label: 'Nod', tip: 'Gật đầu bật nảy', dot: '#8B5CF6', fn: () => onInsertPreset([createNodClip(currentTime)], 'track_body') },
+                { id: 'happy', label: 'Happy', tip: 'Nhún vui + mắt cười', dot: '#EC4899', fn: () => onInsertPreset([createHappyBounceClip(currentTime)], 'track_body') },
+                { id: 'wind', label: 'Wind', tip: 'Gió thổi tóc & váy', dot: '#10B981', fn: () => onInsertPreset([createWindGustClip(currentTime)], 'track_body') },
               ].map((p) => (
                 <Tip key={p.id} text={p.tip}>
                   <button
@@ -411,9 +411,13 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
                       e.dataTransfer.effectAllowed = 'copy';
                     }}
                     onClick={p.fn}
-                    className={`w-full rounded-md border px-2 py-1 text-[11px] font-semibold text-left hover:brightness-95 transition cursor-grab active:cursor-grabbing truncate ${p.cls}`}
+                    className="h-7 w-full inline-flex items-center gap-1.5 rounded-md border border-[#DFD9CE] bg-white hover:border-[#254EDB] hover:text-[#254EDB] px-2 text-[11px] font-medium text-[#1A1917] text-left transition cursor-grab active:cursor-grabbing truncate"
                   >
-                    {p.label}
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: p.dot }}
+                    />
+                    <span className="truncate">{p.label}</span>
                   </button>
                 </Tip>
               ))}

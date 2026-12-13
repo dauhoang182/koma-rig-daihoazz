@@ -24,6 +24,7 @@ import {
   Play,
   Unlink,
   Plus,
+  GripVertical,
 } from 'lucide-react';
 import type { AvatarModel, HistoryRecordMeta, PartBlendMode, PartRole, RigPart } from '../types/rig';
 import { PART_ROLE_META } from '../engine/presets';
@@ -46,11 +47,14 @@ interface PartsLayerRailProps {
   historyRecords: HistoryRecordMeta[];
   loadingRecordId: string | null;
   highlightedPartId: string | null;
+  selectedPartId?: string | null;
   hasApiKey: boolean;
   onTogglePartVisible: (partId: string) => void;
   onUpdatePartTint?: (partId: string, tint: string | undefined) => void;
   onMovePartZ: (partId: string, dir: 'up' | 'down') => void;
+  onReorderPart?: (draggedPartId: string, targetPartId: string, position: 'before' | 'after') => void;
   onHighlightPart: (partId: string | null) => void;
+  onSelectPart?: (partId: string) => void;
   onRegeneratePart: (part: RigPart) => Promise<void>;
   onOpenCreator: () => void;
   onSelectHistoryRecord: (id: string) => void;
@@ -71,6 +75,25 @@ interface PartsLayerRailProps {
   onClose?: () => void;
 }
 
+const PART_DRAG_MIME = 'application/x-komarig-part-id';
+
+const isExternalFileDrag = (dt: DataTransfer | null | undefined): boolean => {
+  if (!dt) return false;
+  const types = Array.from(dt.types || []);
+  if (!types.includes('Files')) return false;
+  if (
+    types.some(
+      (t) =>
+        t.startsWith('application/x-komarig-') ||
+        t === 'text/html' ||
+        t === 'text/uri-list'
+    )
+  ) {
+    return false;
+  }
+  return true;
+};
+
 const BLEND_CYCLE: PartBlendMode[] = ['normal', 'multiply', 'additive', 'screen'];
 const BLEND_LABELS: Record<PartBlendMode, string> = {
   normal: 'N',
@@ -84,11 +107,14 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   historyRecords,
   loadingRecordId,
   highlightedPartId,
+  selectedPartId = null,
   hasApiKey,
   onTogglePartVisible,
   onUpdatePartTint,
   onMovePartZ,
+  onReorderPart,
   onHighlightPart,
+  onSelectPart,
   onRegeneratePart,
   onOpenCreator,
   onSelectHistoryRecord,
@@ -115,6 +141,12 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   const [showImportMenu, setShowImportMenu] = useState(false);
   const [variantsExpanded, setVariantsExpanded] = useState(true);
   const [dragOverPartId, setDragOverPartId] = useState<string | null>(null);
+  const [draggingPartId, setDraggingPartId] = useState<string | null>(null);
+  const [reorderTarget, setReorderTarget] = useState<{
+    partId: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const draggingPartIdRef = useRef<string | null>(null);
   const importMenuRef = useRef<HTMLDivElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const replaceTargetPartIdRef = useRef<string | null>(null);
@@ -241,6 +273,7 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
             <img
               src={model.sourceImageUrl}
               alt={displayModelName}
+              draggable={false}
               className="w-full h-full object-contain"
             />
           </button>
@@ -637,6 +670,7 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
             <img
               src={model.sourceImageUrl}
               alt={displayModelName}
+              draggable={false}
               className="max-h-full max-w-full object-contain"
             />
           </div>
@@ -724,18 +758,68 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
         {sortedPartsDesc.map((part) => {
           const meta = PART_ROLE_META[part.role];
           const isHighlighted = highlightedPartId === part.id;
+          const isSelected = selectedPartId === part.id;
           const isDragOver = dragOverPartId === part.id;
+          const isDraggingSelf = draggingPartId === part.id;
+          const isReorderBefore =
+            reorderTarget?.partId === part.id && reorderTarget.position === 'before';
+          const isReorderAfter =
+            reorderTarget?.partId === part.id && reorderTarget.position === 'after';
           const isRegen = regeneratingId === part.id;
           const partLabel = getPartDisplayName(part);
 
           return (
             <div
               key={part.id}
+              draggable={Boolean(onReorderPart)}
               onMouseEnter={() => onHighlightPart(part.id)}
               onMouseLeave={() => onHighlightPart(null)}
-              onClick={() => onHighlightPart(isHighlighted ? null : part.id)}
+              onMouseDown={() => {
+                onSelectPart?.(part.id);
+              }}
+              onClick={() => {
+                onSelectPart?.(part.id);
+              }}
+              onDragStart={(e) => {
+                if (!onReorderPart) {
+                  e.preventDefault();
+                  return;
+                }
+                const targetEl = e.target as HTMLElement | null;
+                if (targetEl?.closest('button, select, input, label')) {
+                  e.preventDefault();
+                  return;
+                }
+                draggingPartIdRef.current = part.id;
+                setDraggingPartId(part.id);
+                setDragOverPartId(null);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData(PART_DRAG_MIME, part.id);
+              }}
               onDragOver={(e) => {
-                if (onReplacePartImage && e.dataTransfer?.types?.includes('Files')) {
+                const isInternalPartDrag =
+                  Boolean(draggingPartIdRef.current) ||
+                  Boolean(e.dataTransfer?.types?.includes(PART_DRAG_MIME));
+                if (isInternalPartDrag && onReorderPart) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (draggingPartIdRef.current === part.id) {
+                    if (reorderTarget) setReorderTarget(null);
+                    return;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const position: 'before' | 'after' =
+                    e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                  if (
+                    reorderTarget?.partId !== part.id ||
+                    reorderTarget?.position !== position
+                  ) {
+                    setReorderTarget({ partId: part.id, position });
+                  }
+                  return;
+                }
+                if (onReplacePartImage && isExternalFileDrag(e.dataTransfer)) {
                   e.preventDefault();
                   e.stopPropagation();
                   e.dataTransfer.dropEffect = 'copy';
@@ -745,12 +829,34 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                 }
               }}
               onDragLeave={(e) => {
-                if (dragOverPartId === part.id && !e.currentTarget.contains(e.relatedTarget as Node)) {
-                  setDragOverPartId(null);
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  if (dragOverPartId === part.id) {
+                    setDragOverPartId(null);
+                  }
+                  if (reorderTarget?.partId === part.id) {
+                    setReorderTarget(null);
+                  }
                 }
               }}
               onDrop={(e) => {
-                if (!onReplacePartImage) return;
+                const draggedId =
+                  draggingPartIdRef.current || e.dataTransfer?.getData(PART_DRAG_MIME);
+                if (draggedId && onReorderPart) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const position: 'before' | 'after' =
+                    e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                  draggingPartIdRef.current = null;
+                  setDraggingPartId(null);
+                  setReorderTarget(null);
+                  setDragOverPartId(null);
+                  if (draggedId !== part.id) {
+                    onReorderPart(draggedId, part.id, position);
+                  }
+                  return;
+                }
+                if (!onReplacePartImage || !isExternalFileDrag(e.dataTransfer)) return;
                 e.preventDefault();
                 e.stopPropagation();
                 setDragOverPartId(null);
@@ -762,14 +868,30 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                   void onReplacePartImage(part.id, imageFile);
                 }
               }}
-              className={`group relative flex items-center gap-2.5 rounded-lg border px-2 py-1.5 h-[52px] transition overflow-hidden ${
+              onDragEnd={() => {
+                draggingPartIdRef.current = null;
+                setDraggingPartId(null);
+                setReorderTarget(null);
+                setDragOverPartId(null);
+              }}
+              className={`group relative flex items-center gap-2.5 rounded-lg border px-2 py-1.5 h-[62px] transition overflow-hidden ${
+                onReorderPart ? 'cursor-grab active:cursor-grabbing' : ''
+              } ${
                 isDragOver
                   ? 'border-[#254EDB] border-dashed bg-[#EEF2FD] ring-1 ring-[#254EDB]/40'
-                  : isHighlighted
+                  : isSelected || isHighlighted
                   ? 'border-[#254EDB]/55 bg-[#EEF2FD] shadow-xs'
                   : 'border-[#E6E1D8] bg-white hover:border-[#CFC8BC]'
-              } ${!part.visible ? 'opacity-50 bg-[#F4F1EA]' : ''}`}
+              } ${isDraggingSelf ? 'opacity-45 scale-[0.99]' : ''} ${
+                !part.visible ? 'opacity-50 bg-[#F4F1EA]' : ''
+              }`}
             >
+              {isReorderBefore && (
+                <div className="pointer-events-none absolute inset-x-1 top-0 z-20 h-[3px] rounded-full bg-[#254EDB]" />
+              )}
+              {isReorderAfter && (
+                <div className="pointer-events-none absolute inset-x-1 bottom-0 z-20 h-[3px] rounded-full bg-[#254EDB]" />
+              )}
               {isDragOver && (
                 <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#EEF2FD]/80 backdrop-blur-[1px]">
                   <span className="rounded-full bg-[#254EDB] px-2.5 py-0.5 text-[10.5px] font-semibold text-white shadow-xs">
@@ -777,12 +899,19 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                   </span>
                 </div>
               )}
-              {/* Checkerboard Part Thumbnail */}
-              <div className="w-8 h-9 rounded-md checker-thumb-light border border-[#DFD9CE] overflow-hidden shrink-0 flex items-center justify-center">
+              {onReorderPart && (
+                <GripVertical
+                  className="w-3 h-3 shrink-0 -ml-1 text-[#C2BCB2] group-hover:text-[#7A746C] transition"
+                  aria-hidden="true"
+                />
+              )}
+              {/* Larger Checkerboard Part Thumbnail for Clear Visual Identification */}
+              <div className="w-11 h-12 rounded-md checker-thumb-light border border-[#DFD9CE] overflow-hidden shrink-0 flex items-center justify-center p-0.5">
                 <img
                   src={part.imageUrl}
                   alt={partLabel}
-                  className="w-full h-full object-contain"
+                  draggable={false}
+                  className="w-full h-full object-contain select-none"
                   loading="lazy"
                 />
               </div>
@@ -806,7 +935,7 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                     </span>
                   )}
                 </div>
-                {onChangePartRole && isHighlighted ? (
+                {onChangePartRole && (isSelected || isHighlighted) ? (
                   <div
                     className="mt-0.5 flex items-center gap-1"
                     onClick={(e) => e.stopPropagation()}

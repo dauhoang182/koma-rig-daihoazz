@@ -129,7 +129,11 @@ const POST_VERT_SRC = `
 `;
 
 const POST_FRAG_SRC = `
+  #ifdef GL_FRAGMENT_PRECISION_HIGH
+  precision highp float;
+  #else
   precision mediump float;
+  #endif
   uniform sampler2D u_tex;
   uniform vec2 u_texelSize;
   uniform float u_time;
@@ -140,11 +144,23 @@ const POST_FRAG_SRC = `
   uniform float u_chromatic;
   uniform float u_impact;
   uniform float u_bloom;
+  uniform vec4 u_fxExt1; // x: diffusion, y: filmGrain, z: speedlines, w: vignette
+  uniform vec4 u_fxExt2; // x: halftone, y: celCrisp, z: gateWeave, w: smearStrength
+  uniform vec4 u_colorGrade; // x: exposure, y: contrast, z: saturation, w: temp
+  uniform vec2 u_smearVec;
 
   varying vec2 v_uv;
 
   void main() {
     vec2 uv = v_uv;
+
+    // 0) 35mm Cel Gate Weave (subtle organic film gate micro-shift)
+    if (u_fxExt2.z > 0.005) {
+      float wt = floor(u_time * 18.0);
+      float wx = (fract(sin(wt * 17.31) * 43758.5453) - 0.5) * 2.0;
+      float wy = (fract(sin(wt * 31.17 + 4.2) * 28461.1234) - 0.5) * 2.0;
+      uv += vec2(wx, wy) * u_texelSize * (3.2 * u_fxExt2.z);
+    }
 
     // 1) Hand-Drawn Line Boil (6-8 Hz quantized UV jitter strictly on alpha edges)
     if (u_lineBoil > 0.005) {
@@ -166,15 +182,37 @@ const POST_FRAG_SRC = `
     float baseA = base.a;
     float fxA = 0.0;
 
+    // 1b) 2D Velocity Smear / Motion Trail (directional 3-tap smear on fast motion)
+    if (u_fxExt2.w > 0.005 && length(u_smearVec) > 0.0005) {
+      vec2 sv = u_smearVec * (u_fxExt2.w * 0.018);
+      vec4 m1 = texture2D(u_tex, uv - sv);
+      vec4 m2 = texture2D(u_tex, uv - sv * 2.0);
+      vec4 m3 = texture2D(u_tex, uv + sv * 0.6);
+      float wTot = baseA + m1.a * 0.55 + m2.a * 0.3 + m3.a * 0.25 + 0.0001;
+      col = (col * baseA + m1.rgb * m1.a * 0.55 + m2.rgb * m2.a * 0.3 + m3.rgb * m3.a * 0.25) / wTot;
+      fxA = max(fxA, max(m1.a * 0.55, m2.a * 0.32));
+    }
+
+    // 1c) Cel Ink Crispness (subtle unsharp mask on character interior)
+    if (u_fxExt2.y > 0.005 && baseA > 0.05) {
+      vec3 blur4 = (
+        texture2D(u_tex, uv + vec2(u_texelSize.x * 1.4, 0.0)).rgb +
+        texture2D(u_tex, uv - vec2(u_texelSize.x * 1.4, 0.0)).rgb +
+        texture2D(u_tex, uv + vec2(0.0, u_texelSize.y * 1.4)).rgb +
+        texture2D(u_tex, uv - vec2(0.0, u_texelSize.y * 1.4)).rgb
+      ) * 0.25;
+      col = clamp(col + (col - blur4) * (1.25 * u_fxExt2.y), 0.0, 1.0);
+    }
+
     // 2) Chromatic Aberration (RGB split with clean transparent alpha preservation)
     if (u_chromatic > 0.005) {
       vec2 off = vec2(u_texelSize.x * (6.0 * u_chromatic), u_texelSize.y * (1.5 * u_chromatic));
       vec4 cR = texture2D(u_tex, uv + off);
       vec4 cB = texture2D(u_tex, uv - off);
       col = vec3(
-        mix(base.r, cR.r, clamp(cR.a, 0.0, 1.0) * 0.85 + 0.15 * u_chromatic),
-        base.g,
-        mix(base.b, cB.b, clamp(cB.a, 0.0, 1.0) * 0.85 + 0.15 * u_chromatic)
+        mix(col.r, cR.r, clamp(cR.a, 0.0, 1.0) * 0.85 + 0.15 * u_chromatic),
+        col.g,
+        mix(col.b, cB.b, clamp(cB.a, 0.0, 1.0) * 0.85 + 0.15 * u_chromatic)
       );
       fxA = max(fxA, max(cR.a, cB.a) * (0.7 * u_chromatic));
     }
@@ -190,35 +228,86 @@ const POST_FRAG_SRC = `
       col = mix(col, min(vec3(1.0), col * 0.35 + u_rimColor * 1.15), rimMask * u_rimLight * 0.9);
     }
 
-    // 4) Selective Bloom (bright-pass 4-tap glow, alpha-safe for transparent export)
-    if (u_bloom > 0.005) {
-      vec2 bOff = u_texelSize * 3.5;
+    // 4) Selective Bloom + Anime Soft Diffusion Glow (Shinkai/Ufotable style, alpha-safe)
+    if (u_bloom > 0.005 || u_fxExt1.x > 0.005) {
+      vec2 bOff = u_texelSize * (u_fxExt1.x > 0.005 ? 6.5 : 3.5);
       vec4 s1 = texture2D(u_tex, uv + vec2( bOff.x,  bOff.y));
       vec4 s2 = texture2D(u_tex, uv + vec2(-bOff.x,  bOff.y));
       vec4 s3 = texture2D(u_tex, uv + vec2( bOff.x, -bOff.y));
       vec4 s4 = texture2D(u_tex, uv + vec2(-bOff.x, -bOff.y));
-      float w1 = smoothstep(0.62, 0.96, dot(s1.rgb, vec3(0.299, 0.587, 0.114)) * s1.a);
-      float w2 = smoothstep(0.62, 0.96, dot(s2.rgb, vec3(0.299, 0.587, 0.114)) * s2.a);
-      float w3 = smoothstep(0.62, 0.96, dot(s3.rgb, vec3(0.299, 0.587, 0.114)) * s3.a);
-      float w4 = smoothstep(0.62, 0.96, dot(s4.rgb, vec3(0.299, 0.587, 0.114)) * s4.a);
-      vec3 bSum = (s1.rgb * w1 + s2.rgb * w2 + s3.rgb * w3 + s4.rgb * w4) * 0.25;
-      float bAlpha = (w1 * s1.a + w2 * s2.a + w3 * s3.a + w4 * s4.a) * 0.25;
-      col = min(vec3(1.0), col + bSum * (0.95 * u_bloom));
-      fxA = max(fxA, bAlpha * (0.55 * u_bloom));
+      if (u_bloom > 0.005) {
+        float w1 = smoothstep(0.62, 0.96, dot(s1.rgb, vec3(0.299, 0.587, 0.114)) * s1.a);
+        float w2 = smoothstep(0.62, 0.96, dot(s2.rgb, vec3(0.299, 0.587, 0.114)) * s2.a);
+        float w3 = smoothstep(0.62, 0.96, dot(s3.rgb, vec3(0.299, 0.587, 0.114)) * s3.a);
+        float w4 = smoothstep(0.62, 0.96, dot(s4.rgb, vec3(0.299, 0.587, 0.114)) * s4.a);
+        vec3 bSum = (s1.rgb * w1 + s2.rgb * w2 + s3.rgb * w3 + s4.rgb * w4) * 0.25;
+        float bAlpha = (w1 * s1.a + w2 * s2.a + w3 * s3.a + w4 * s4.a) * 0.25;
+        col = min(vec3(1.0), col + bSum * (0.95 * u_bloom));
+        fxA = max(fxA, bAlpha * (0.55 * u_bloom));
+      }
+      if (u_fxExt1.x > 0.005) {
+        vec3 dCol = (s1.rgb * s1.a + s2.rgb * s2.a + s3.rgb * s3.a + s4.rgb * s4.a) * 0.25;
+        float dA = (s1.a + s2.a + s3.a + s4.a) * 0.25;
+        vec3 screenGlow = 1.0 - (1.0 - col) * (1.0 - dCol * (0.65 * u_fxExt1.x));
+        col = mix(col, screenGlow, clamp(u_fxExt1.x * 0.78, 0.0, 0.9));
+        fxA = max(fxA, dA * (0.35 * u_fxExt1.x));
+      }
     }
 
     // Clean transparent alpha (never darkens edges on alpha exports)
     float outA = max(baseA, fxA);
 
-    // 5) Anime Impact Frames (high-contrast stylized B&W/invert punch)
+    // 4b) Lightweight GPU Color Grading (Exposure, Contrast, Saturation, Temperature)
+    if (outA > 0.005 && (abs(u_colorGrade.x) > 0.005 || abs(u_colorGrade.y - 1.0) > 0.005 || abs(u_colorGrade.z - 1.0) > 0.005 || abs(u_colorGrade.w) > 0.005)) {
+      col = col * pow(2.0, u_colorGrade.x);
+      col = (col - 0.5) * u_colorGrade.y + 0.5;
+      float lumaG = dot(col, vec3(0.299, 0.587, 0.114));
+      col = mix(vec3(lumaG), col, u_colorGrade.z);
+      col.r += u_colorGrade.w * 0.09;
+      col.b -= u_colorGrade.w * 0.09;
+      col = clamp(col, 0.0, 1.0);
+    }
+
+    // 4c) Manga Halftone Screen Dots
+    if (u_fxExt2.x > 0.005 && outA > 0.02) {
+      float lumaH = dot(col, vec3(0.299, 0.587, 0.114));
+      vec2 grid = fract(uv / (u_texelSize * 6.0)) - 0.5;
+      float dotMask = smoothstep(0.46 - lumaH * 0.38, 0.52 - lumaH * 0.38, length(grid));
+      vec3 toneCol = mix(col * 0.58, col * 1.05, dotMask);
+      col = mix(col, clamp(toneCol, 0.0, 1.0), u_fxExt2.x * 0.75);
+    }
+
+    // 4d) 35mm Film Grain
+    if (u_fxExt1.y > 0.005 && outA > 0.01) {
+      float gt = floor(u_time * 24.0);
+      float grain = fract(sin(dot(floor(uv / u_texelSize) * 0.5 + gt * 19.1, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      col = clamp(col + vec3(grain * 0.22 * u_fxExt1.y), 0.0, 1.0);
+    }
+
+    // 4e) Action Manga Radial Speedlines (crisp edge action lines, alpha-safe)
+    if (u_fxExt1.z > 0.005) {
+      vec2 p = uv - vec2(0.5);
+      float dist = length(p);
+      float ang = atan(p.y, p.x);
+      float streak = smoothstep(0.78, 0.96, sin(ang * 44.0 + floor(u_time * 16.0) * 2.3) * 0.5 + 0.5);
+      float radialMask = smoothstep(0.30, 0.62, dist) * streak * u_fxExt1.z;
+      vec3 lineCol = vec3(0.96, 0.98, 1.0);
+      col = baseA < 0.05 ? lineCol : mix(col, lineCol, radialMask * 0.65);
+      outA = max(outA, radialMask * 0.55);
+    }
+
+    // 4f) Cinematic Vignette
+    if (u_fxExt1.w > 0.005 && outA > 0.01) {
+      float vDist = length((uv - vec2(0.5)) * vec2(1.15, 1.0));
+      float vig = smoothstep(0.32, 0.88, vDist) * u_fxExt1.w * 0.68;
+      col *= (1.0 - vig);
+    }
+
+    // 5) Anime Impact Frames (clean Sakuga B&W high-contrast ink punch, no stray rays)
     if (u_impact > 0.005 && outA > 0.01) {
       float luma = dot(col, vec3(0.299, 0.587, 0.114));
-      vec2 p = uv - vec2(0.5);
-      float angle = atan(p.y, p.x);
-      float rays = step(0.72, sin(angle * 28.0 + floor(u_time * 24.0) * 1.7));
-      float hi = step(0.46, luma);
-      vec3 impactCol = mix(vec3(0.04, 0.04, 0.06), vec3(0.98, 0.98, 1.0), 1.0 - hi);
-      impactCol = mix(impactCol, vec3(1.0, 0.96, 0.88), rays * 0.22 * step(0.18, length(p)));
+      float hi = smoothstep(0.41, 0.51, luma);
+      vec3 impactCol = mix(vec3(0.03, 0.03, 0.05), vec3(0.98, 0.98, 1.0), 1.0 - hi);
       col = mix(col, impactCol, clamp(u_impact, 0.0, 1.0));
     }
 
@@ -336,9 +425,9 @@ function applyPartBlendMode(gl: WebGLRenderingContext, mode?: PartBlendMode): vo
   if (mode === 'additive') {
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   } else if (mode === 'multiply') {
-    gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
   } else if (mode === 'screen') {
-    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_COLOR, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_COLOR, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   } else {
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
@@ -667,6 +756,10 @@ export class Live2DWebGLRenderer {
   private postUChromatic: WebGLUniformLocation | null;
   private postUImpact: WebGLUniformLocation | null;
   private postUBloom: WebGLUniformLocation | null;
+  private postUFxExt1: WebGLUniformLocation | null;
+  private postUFxExt2: WebGLUniformLocation | null;
+  private postUColorGrade: WebGLUniformLocation | null;
+  private postUSmearVec: WebGLUniformLocation | null;
   private postQuadBuf: WebGLBuffer;
   private postFbo: WebGLFramebuffer | null = null;
   private postFboTex: WebGLTexture | null = null;
@@ -750,6 +843,10 @@ export class Live2DWebGLRenderer {
     this.postUChromatic = gl.getUniformLocation(postProgram, 'u_chromatic');
     this.postUImpact = gl.getUniformLocation(postProgram, 'u_impact');
     this.postUBloom = gl.getUniformLocation(postProgram, 'u_bloom');
+    this.postUFxExt1 = gl.getUniformLocation(postProgram, 'u_fxExt1');
+    this.postUFxExt2 = gl.getUniformLocation(postProgram, 'u_fxExt2');
+    this.postUColorGrade = gl.getUniformLocation(postProgram, 'u_colorGrade');
+    this.postUSmearVec = gl.getUniformLocation(postProgram, 'u_smearVec');
 
     this.postQuadBuf = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.postQuadBuf);
@@ -793,7 +890,7 @@ export class Live2DWebGLRenderer {
 
   public syncParts(parts: RigPart[], ultraMesh = false): void {
     const densityTag = ultraMesh ? '2x' : '1x';
-    const neededKeys = new Set(parts.map((p) => `${p.id}::${p.imageUrl}::${densityTag}`));
+    const neededKeys = new Set(parts.map((p) => `${p.id}::${p.role}::${p.imageUrl}::${densityTag}`));
 
     for (const [key, gpu] of this.partCache.entries()) {
       if (!neededKeys.has(key)) {
@@ -803,7 +900,7 @@ export class Live2DWebGLRenderer {
     }
 
     for (const part of parts) {
-      const key = `${part.id}::${part.imageUrl}::${densityTag}`;
+      const key = `${part.id}::${part.role}::${part.imageUrl}::${densityTag}`;
       if (this.partCache.has(key) || this.loadingKeys.has(key)) continue;
       this.loadingKeys.add(key);
 
@@ -946,7 +1043,7 @@ export class Live2DWebGLRenderer {
           ? visibilityOverrides[part.id]
           : part.visible;
       if (!vis || part.opacity <= 0.01) continue;
-      const key = `${part.id}::${part.imageUrl}::${densityTag}`;
+      const key = `${part.id}::${part.role}::${part.imageUrl}::${densityTag}`;
       const gpu = this.partCache.get(key);
       if (!gpu || gpu.alphaMask.length === 0) continue;
       const cx = Math.max(0, Math.min(gpu.alphaW - 1, Math.round(nx * (gpu.alphaW - 1))));
@@ -991,6 +1088,7 @@ export class Live2DWebGLRenderer {
       zOverrides?: Record<string, number> | null;
       postFx?: PostFxSettings;
       timeSec?: number;
+      smearVec?: [number, number];
       ghostPasses?: OnionSkinGhostPass[];
     }
   ): void {
@@ -1003,12 +1101,38 @@ export class Live2DWebGLRenderer {
     const effChroma = Math.min(1, Math.max(0, (postFx?.chromatic ?? 0) + (params.fxChromatic ?? 0)));
     const effImpact = Math.min(1, Math.max(0, (postFx?.impactFrame ?? 0) + (params.fxImpact ?? 0)));
     const effBloom = Math.min(1, Math.max(0, (postFx?.bloom ?? 0) + (params.fxBloom ?? 0)));
+    const effDiffusion = Math.min(1, Math.max(0, postFx?.diffusion ?? 0));
+    const effGrain = Math.min(1, Math.max(0, postFx?.filmGrain ?? 0));
+    const effSpeedlines = Math.min(1, Math.max(0, postFx?.speedlines ?? 0));
+    const effVignette = Math.min(1, Math.max(0, postFx?.vignette ?? 0));
+    const effHalftone = Math.min(1, Math.max(0, postFx?.halftone ?? 0));
+    const effCelCrisp = Math.min(1, Math.max(0, postFx?.celCrisp ?? 0));
+    const effGateWeave = Math.min(1, Math.max(0, postFx?.gateWeave ?? 0));
+    const effSmear = Math.min(1, Math.max(0, postFx?.smearStrength ?? 0));
+    const effExposure = postFx?.colorExposure ?? 0;
+    const effContrast = postFx?.colorContrast ?? 1;
+    const effSaturation = postFx?.colorSaturation ?? 1;
+    const effTemp = postFx?.colorTemp ?? 0;
+    const hasColorGrade =
+      Math.abs(effExposure) > 0.005 ||
+      Math.abs(effContrast - 1) > 0.005 ||
+      Math.abs(effSaturation - 1) > 0.005 ||
+      Math.abs(effTemp) > 0.005;
     const wantPostFx =
       effRim > 0.005 ||
       effBoil > 0.005 ||
       effChroma > 0.005 ||
       effImpact > 0.005 ||
-      effBloom > 0.005;
+      effBloom > 0.005 ||
+      effDiffusion > 0.005 ||
+      effGrain > 0.005 ||
+      effSpeedlines > 0.005 ||
+      effVignette > 0.005 ||
+      effHalftone > 0.005 ||
+      effCelCrisp > 0.005 ||
+      effGateWeave > 0.005 ||
+      effSmear > 0.005 ||
+      hasColorGrade;
     const usePostFx = wantPostFx && this.ensurePostFbo(w, h);
     const ghosts = options.ghostPasses;
     const hasGhosts = Boolean(ghosts && ghosts.length > 0);
@@ -1064,7 +1188,7 @@ export class Live2DWebGLRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.postFboTex);
       gl.uniform1i(this.postUTex, 0);
       gl.uniform2f(this.postUTexelSize, 1 / Math.max(1, w), 1 / Math.max(1, h));
-      gl.uniform1f(this.postUTime, options.timeSec ?? 0);
+      gl.uniform1f(this.postUTime, ((options.timeSec ?? 0) % 600 + 600) % 600);
       gl.uniform1f(this.postURimLight, effRim);
       const rimRad = ((postFx?.rimAngleDeg ?? 35) * Math.PI) / 180;
       gl.uniform2f(this.postURimDir, Math.cos(rimRad), Math.sin(rimRad));
@@ -1074,6 +1198,11 @@ export class Live2DWebGLRenderer {
       gl.uniform1f(this.postUChromatic, effChroma);
       gl.uniform1f(this.postUImpact, effImpact);
       gl.uniform1f(this.postUBloom, effBloom);
+      gl.uniform4f(this.postUFxExt1, effDiffusion, effGrain, effSpeedlines, effVignette);
+      gl.uniform4f(this.postUFxExt2, effHalftone, effCelCrisp, effGateWeave, effSmear);
+      gl.uniform4f(this.postUColorGrade, effExposure, effContrast, effSaturation, effTemp);
+      const sv = options.smearVec;
+      gl.uniform2f(this.postUSmearVec, sv ? sv[0] : 0, sv ? sv[1] : 0);
 
       gl.disableVertexAttribArray(this.locUv);
       gl.disableVertexAttribArray(this.locAlpha);
@@ -1206,7 +1335,7 @@ export class Live2DWebGLRenderer {
 
       if (!isPartVis(part) || part.opacity <= 0.005) continue;
 
-      const key = `${part.id}::${part.imageUrl}::${densityTag}`;
+      const key = `${part.id}::${part.role}::${part.imageUrl}::${densityTag}`;
       const gpu = this.partCache.get(key);
       if (!gpu || gpu.triIndices.length === 0) continue;
 
@@ -1676,7 +1805,25 @@ export class Live2DWebGLRenderer {
       }
 
       // 2) Hair, Skirt, Arm & Accessory spring-damper pendulum bend (pinned strictly at effective pivot!)
-      if (part.physicsWeight > 0.01 && (Math.abs(hairAngle) > 0.0001 || (isSkirt && p.wind > 0.04))) {
+      const partStiffness = Math.max(0.3, Math.min(2.5, part.physicsScale?.stiffness ?? 1));
+      const partDamping = Math.max(0.3, Math.min(2.5, part.physicsScale?.damping ?? 1));
+      const partAmplitude = Math.max(0, Math.min(2.5, part.physicsScale?.amplitude ?? 1));
+      const partWindScale = Math.max(0, Math.min(2.5, part.physicsScale?.wind ?? 1));
+      const stiffGain = 1 / (0.35 + 0.65 * partStiffness);
+      const dampGain = 1 / Math.pow(partDamping, 0.9);
+      const effPhysWeight = part.physicsWeight * partAmplitude * stiffGain * dampGain;
+      const localWindBoost = Math.max(0, partWindScale - 1) * 0.65;
+      const effPartWind = p.wind * partWindScale + localWindBoost;
+      const effHairAngle =
+        hairAngle +
+        (partAmplitude > 0.05
+          ? Math.sin(phys.windPhase * 1.25 + strandPhase) * 0.065 * partAmplitude +
+            hairVel * 0.045 * dampGain
+          : 0);
+      if (
+        effPhysWeight > 0.008 &&
+        (Math.abs(effHairAngle) > 0.0001 || effPartWind > 0.02)
+      ) {
         const isUpwardAnchor = part.anchorSide === 'bottom';
         const dyRoot = isUpwardAnchor
           ? Math.max(0, effPivotY - y)
@@ -1685,11 +1832,12 @@ export class Live2DWebGLRenderer {
           ? Math.max(0.12, effPivotY - 0.04)
           : Math.max(0.22, (isSkirt ? 0.94 : 0.85) - effPivotY);
         const tLen = Math.min(1.28, dyRoot / span);
-        const bend = tLen * tLen;
+        const bend =
+          partStiffness === 1 ? tLen * tLen : Math.pow(tLen, 0.72 + partStiffness * 0.95);
 
         if (isArm) {
           // Gentle shoulder-joint pendulum rotation (root dome stays pinned to torso)
-          const armAng = hairAngle * 0.22 * part.physicsWeight;
+          const armAng = effHairAngle * 0.24 * effPhysWeight;
           const [arx, ary] = rotateIsotropic(
             x,
             y,
@@ -1706,33 +1854,52 @@ export class Live2DWebGLRenderer {
           const phaseOff = (part.role === 'skirt_back' ? 1.4 : 0.0) + strandPhase;
           const hemWaveX =
             Math.sin(phys.windPhase * 2.1 + x * 11.0 + y * 5.0 + phaseOff) *
-            (0.0045 + 0.009 * p.wind) *
+            (0.0045 + 0.014 * effPartWind) *
             bend;
           const hemWaveY =
             Math.cos(phys.windPhase * 2.4 + x * 9.5 + phaseOff) *
-            (0.0022 + 0.0045 * p.wind) *
+            (0.0022 + 0.0065 * effPartWind) *
             bend;
-          const flare = (Math.abs(hairAngle) * 0.045 + Math.max(0, -phys.bounce.velY) * 0.025) * bend;
-          x += (hairAngle * 0.072 * bend + hemWaveX + sideDist * flare) * part.physicsWeight;
-          y += (-Math.abs(hairAngle) * 0.014 * bend + hemWaveY) * part.physicsWeight;
+          const windStream = effPartWind * 0.024 * bend;
+          const flare =
+            (Math.abs(effHairAngle) * 0.05 + Math.max(0, -phys.bounce.velY) * 0.025) * bend;
+          x += (effHairAngle * 0.085 * bend + windStream + hemWaveX + sideDist * flare) * effPhysWeight;
+          y += (-Math.abs(effHairAngle) * 0.016 * bend + hemWaveY) * effPhysWeight;
         } else {
           const swayScale = 0.45 + 0.55 * headScale;
           const windRipple =
-            p.wind > 0.05
-              ? Math.sin(
-                  phys.windPhase * 1.9 +
-                    y * 9.0 +
-                    (part.role === 'twin_tail_r' || part.role === 'sidelock_r' ? 1.1 : 0) +
-                    strandPhase
-                ) *
-                0.0045 *
-                p.wind *
+            effPartWind > 0.02
+              ? (effPartWind * 0.028 +
+                  Math.sin(
+                    phys.windPhase * 2.4 +
+                      y * 9.0 +
+                      (part.role === 'twin_tail_r' || part.role === 'sidelock_r' ? 1.1 : 0) +
+                      strandPhase
+                  ) *
+                    0.014 *
+                    effPartWind) *
                 bend *
                 swayScale
               : 0;
-          x += (hairAngle * 0.095 * bend * swayScale + windRipple) * part.physicsWeight;
-          y += (isUpwardAnchor ? 1 : -1) * Math.abs(hairAngle) * 0.016 * bend * swayScale * part.physicsWeight;
+          x += (effHairAngle * 0.115 * bend * swayScale + windRipple) * effPhysWeight;
+          y +=
+            (isUpwardAnchor ? 1 : -1) *
+            Math.abs(effHairAngle) *
+            0.018 *
+            bend *
+            swayScale *
+            effPhysWeight;
         }
+      }
+
+      // 2b) Live 2.5D Depth Parallax & Perspective Scale driven by part.depth (-1 .. +1)
+      if (Math.abs(part.depth) > 0.005) {
+        const dVal = Math.max(-1, Math.min(1, part.depth));
+        x += ax * dVal * 0.055 * Rx * cornerDamp;
+        y += -ay * dVal * 0.04 * Ry * cornerDamp;
+        const dScale = 1 + dVal * 0.032;
+        x = lm.headCenter.x + (x - lm.headCenter.x) * dScale;
+        y = lm.headCenter.y + (y - lm.headCenter.y) * dScale;
       }
 
       // 3) Unified Live2D 3x3 Parent Warp Cage + Calibrated Micro-Parallax + Isotropic Head Roll

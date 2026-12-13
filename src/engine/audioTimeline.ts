@@ -39,13 +39,12 @@ export function extractWaveformPeaks(buffer: AudioBuffer, numBins = 420): Float3
   const ch0 = buffer.getChannelData(0);
   const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
   const total = ch0.length;
-  const binSize = Math.max(1, Math.floor(total / numBins));
   const peaks = new Float32Array(numBins);
   let maxPeak = 0.001;
 
   for (let i = 0; i < numBins; i++) {
-    const start = i * binSize;
-    const end = Math.min(total, start + binSize);
+    const start = Math.floor((i * total) / numBins);
+    const end = Math.min(total, Math.max(start + 1, Math.floor(((i + 1) * total) / numBins)));
     let maxVal = 0;
     const step = Math.max(1, Math.floor((end - start) / 48));
     for (let j = start; j < end; j += step) {
@@ -60,6 +59,83 @@ export function extractWaveformPeaks(buffer: AudioBuffer, numBins = 420): Float3
     peaks[i] = peaks[i] / maxPeak;
   }
   return peaks;
+}
+
+/**
+ * Slices a sub-range [startSec, endSec] from an AudioBuffer into a new AudioBuffer.
+ */
+export function sliceAudioBuffer(
+  buffer: AudioBuffer,
+  startSec: number,
+  endSec: number
+): AudioBuffer {
+  const ctx = getSharedAudioContext();
+  const sr = buffer.sampleRate;
+  const safeStart = Math.max(0, Math.min(buffer.duration, startSec));
+  const safeEnd = Math.max(safeStart + 0.05, Math.min(buffer.duration, endSec));
+  const startFrame = Math.floor(safeStart * sr);
+  const endFrame = Math.min(buffer.length, Math.max(startFrame + 1, Math.ceil(safeEnd * sr)));
+  const frameCount = Math.max(1, endFrame - startFrame);
+  const numChannels = buffer.numberOfChannels;
+  const out = ctx.createBuffer(numChannels, frameCount, sr);
+  for (let ch = 0; ch < numChannels; ch++) {
+    const src = buffer.getChannelData(ch);
+    const dst = out.getChannelData(ch);
+    dst.set(src.subarray(startFrame, startFrame + frameCount));
+  }
+  return out;
+}
+
+/**
+ * Encodes an AudioBuffer into a standard 16-bit PCM WAV File (for persisting trimmed audio in .komaproj.zip).
+ */
+export function encodeAudioBufferToWavFile(buffer: AudioBuffer, fileName: string): File {
+  const numChannels = buffer.numberOfChannels;
+  const sampleRate = buffer.sampleRate;
+  const numFrames = buffer.length;
+  const bytesPerSample = 2;
+  const blockAlign = numChannels * bytesPerSample;
+  const dataSize = numFrames * blockAlign;
+  const arrayBuf = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(arrayBuf);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true); // 16-bit
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const channels: Float32Array[] = [];
+  for (let ch = 0; ch < numChannels; ch++) {
+    channels.push(buffer.getChannelData(ch));
+  }
+
+  let offset = 44;
+  for (let i = 0; i < numFrames; i++) {
+    for (let ch = 0; ch < numChannels; ch++) {
+      const sample = Math.max(-1, Math.min(1, channels[ch][i]));
+      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      offset += 2;
+    }
+  }
+
+  const baseName = fileName.replace(/\.[^/.]+$/, '');
+  const wavName = `${baseName}_trim.wav`;
+  return new File([arrayBuf], wavName, { type: 'audio/wav' });
 }
 
 /**
@@ -108,33 +184,87 @@ export function detectAudioPeaks(
   return hits;
 }
 
+export interface AudioPlaybackOptions {
+  startSec?: number;
+  volume?: number; // 0 .. 2 (1 = 100%)
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  muted?: boolean;
+}
+
 export class TimelineAudioPlayer {
   private source: AudioBufferSourceNode | null = null;
+  private gainNode: GainNode | null = null;
   private dest: MediaStreamAudioDestinationNode | null = null;
   private startedAtCtxTime = 0;
-  private startedOffsetSec = 0;
+  private startedTimelineSec = 0;
   private playing = false;
 
-  public start(buffer: AudioBuffer, offsetSec: number, captureStream = false): MediaStreamTrack | null {
+  public start(
+    buffer: AudioBuffer,
+    timelineSec: number,
+    captureStream = false,
+    opts?: AudioPlaybackOptions
+  ): MediaStreamTrack | null {
     this.stop();
-    if (offsetSec >= buffer.duration - 0.02) {
+    const clipStart = Math.max(0, opts?.startSec ?? 0);
+    const clipEnd = clipStart + buffer.duration;
+    if (timelineSec >= clipEnd - 0.02) {
       return null;
     }
     const ctx = getSharedAudioContext();
-    const safeOffset = Math.max(0, offsetSec);
+    const delaySec = Math.max(0, clipStart - timelineSec);
+    const bufferOffset = Math.max(0, timelineSec - clipStart);
+    const remainingDur = Math.max(0.02, buffer.duration - bufferOffset);
+
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(ctx.destination);
+
+    const gain = ctx.createGain();
+    const targetVol = opts?.muted ? 0 : Math.max(0, Math.min(2, opts?.volume ?? 1));
+    const fadeIn = Math.max(0, Math.min(buffer.duration * 0.5, opts?.fadeInSec ?? 0));
+    const fadeOut = Math.max(0, Math.min(buffer.duration * 0.5, opts?.fadeOutSec ?? 0));
+    const startWhen = ctx.currentTime + delaySec;
+
+    if (targetVol === 0) {
+      gain.gain.setValueAtTime(0, ctx.currentTime);
+    } else {
+      if (fadeIn > 0.01 && bufferOffset < fadeIn) {
+        const initRatio = bufferOffset / fadeIn;
+        gain.gain.setValueAtTime(targetVol * initRatio, startWhen);
+        gain.gain.linearRampToValueAtTime(targetVol, startWhen + (fadeIn - bufferOffset));
+      } else {
+        gain.gain.setValueAtTime(targetVol, startWhen);
+      }
+      if (fadeOut > 0.01) {
+        const fadeOutStartBuf = Math.max(0, buffer.duration - fadeOut);
+        const fadeOutWhen = startWhen + Math.max(0, fadeOutStartBuf - bufferOffset);
+        const endWhen = startWhen + remainingDur;
+        if (fadeOutWhen < endWhen) {
+          gain.gain.setValueAtTime(
+            bufferOffset > fadeOutStartBuf
+              ? targetVol * Math.max(0, (buffer.duration - bufferOffset) / fadeOut)
+              : targetVol,
+            fadeOutWhen
+          );
+          gain.gain.linearRampToValueAtTime(0, endWhen);
+        }
+      }
+    }
+
+    src.connect(gain);
+    gain.connect(ctx.destination);
 
     let audioTrack: MediaStreamTrack | null = null;
     if (captureStream) {
       this.dest = ctx.createMediaStreamDestination();
-      src.connect(this.dest);
+      gain.connect(this.dest);
       audioTrack = this.dest.stream.getAudioTracks()[0] || null;
     }
 
     this.source = src;
-    this.startedOffsetSec = safeOffset;
+    this.gainNode = gain;
+    this.startedTimelineSec = Math.max(0, timelineSec);
     this.startedAtCtxTime = ctx.currentTime;
     this.playing = true;
 
@@ -152,7 +282,7 @@ export class TimelineAudioPlayer {
       });
     }
 
-    src.start(0, safeOffset);
+    src.start(startWhen, bufferOffset);
     return audioTrack;
   }
 
@@ -164,7 +294,22 @@ export class TimelineAudioPlayer {
     if (!this.playing || !this.source || !sharedAudioCtx || sharedAudioCtx.state !== 'running') {
       return null;
     }
-    return this.startedOffsetSec + Math.max(0, sharedAudioCtx.currentTime - this.startedAtCtxTime);
+    return this.startedTimelineSec + Math.max(0, sharedAudioCtx.currentTime - this.startedAtCtxTime);
+  }
+
+  /**
+   * Smoothly updates gain/mute in real time while audio is playing (no stop/restart glitch).
+   */
+  public updateLiveOptions(opts: { volume?: number; muted?: boolean }): void {
+    if (!this.playing || !this.gainNode || !sharedAudioCtx) return;
+    const targetVol = opts.muted ? 0 : Math.max(0, Math.min(2, opts.volume ?? 1));
+    try {
+      const now = sharedAudioCtx.currentTime;
+      this.gainNode.gain.cancelScheduledValues(now);
+      this.gainNode.gain.setTargetAtTime(targetVol, now, 0.015);
+    } catch {
+      // ignore closed AudioContext
+    }
   }
 
   public stop(): void {
@@ -178,6 +323,14 @@ export class TimelineAudioPlayer {
         // already stopped
       }
       this.source = null;
+    }
+    if (this.gainNode) {
+      try {
+        this.gainNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.gainNode = null;
     }
     if (this.dest) {
       try {

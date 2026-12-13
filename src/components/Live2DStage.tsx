@@ -8,7 +8,7 @@ import type {
   PhysicsState,
   ReferenceBgConfig,
   RigParams,
-  SteppedTimingMode,
+  PostFxSettings,
   ViewerSettings,
 } from '../types/rig';
 import {
@@ -53,9 +53,13 @@ import {
 import { useI18n } from '../i18n/I18nContext';
 import type { TranslationKey } from '../i18n/translations';
 
-function stepFpsForMode(mode?: SteppedTimingMode): number {
-  if (mode === '2s') return 12;
-  if (mode === '3s') return 8;
+function stepFpsForPostFx(postFx?: PostFxSettings): number {
+  if (!postFx) return 0;
+  if (typeof postFx.targetFps === 'number') {
+    return postFx.targetFps > 0 ? Math.min(60, Math.max(1, Math.round(postFx.targetFps))) : 0;
+  }
+  if (postFx.steppedTiming === '2s') return 12;
+  if (postFx.steppedTiming === '3s') return 8;
   return 0;
 }
 
@@ -412,36 +416,93 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         let exportPhys = createInitialPhysicsState();
         const steppedExportPhys = createInitialPhysicsState();
         let lastExportBucket = -1;
+        let lastSecExportBucket = -1;
         let lastEvalRes: StageTimelineEvalResult | null = null;
+        let prevExAngleX = 0;
+        let prevExAngleY = 0;
+        let prevExBodyX = 0;
+        const exSmearVec: [number, number] = [0, 0];
         const links = smartLinksRef.current;
         const renderAtTime = (timeSec: number, dt: number) => {
           const postFx = settingsRef.current.postFx;
-          const stepFps = stepFpsForMode(postFx?.steppedTiming);
+          const stepFps = stepFpsForPostFx(postFx);
+          const secFps =
+            postFx?.secondaryFps && postFx.secondaryFps > 0
+              ? Math.min(60, Math.max(1, Math.round(postFx.secondaryFps)))
+              : 0;
           const rawEval = opts.evaluateAt(timeSec);
+          if (settingsRef.current.autoBlink) {
+            const blinkMul = evaluateDeterministicBlink(timeSec, timelineSeedRef.current);
+            rawEval.params.eyeLOpen *= blinkMul;
+            rawEval.params.eyeROpen *= blinkMul;
+          }
           if (links && links.length > 0) {
             applySmartLinksAtTime(rawEval.params, links, timeSec, (t) => opts.evaluateAt(t).params);
           }
-          // Physics ALWAYS advances smoothly at full export FPS
-          stepPhysics(exportPhys, rawEval.params, dt, settingsRef.current.physicsEnabled);
+          const bakedTrack = bakedPhysicsRefRef.current?.current ?? null;
+          if (bakedTrack) {
+            sampleBakedPhysics(bakedTrack, timeSec, exportPhys, rawEval.params.physicsMix ?? 1);
+          } else {
+            stepPhysics(exportPhys, rawEval.params, dt, settingsRef.current.physicsEnabled);
+          }
 
           let drawEval = rawEval;
           let drawPhys = exportPhys;
           let drawTime = timeSec;
+          let bucketAdvanced = false;
           if (stepFps > 0) {
             const bucket = Math.floor(timeSec * stepFps);
             if (bucket !== lastExportBucket || !lastEvalRes) {
               lastExportBucket = bucket;
+              bucketAdvanced = true;
               const qTime = bucket / stepFps;
               const qEval = opts.evaluateAt(qTime);
+              if (settingsRef.current.autoBlink) {
+                const blinkMul = evaluateDeterministicBlink(qTime, timelineSeedRef.current);
+                qEval.params.eyeLOpen *= blinkMul;
+                qEval.params.eyeROpen *= blinkMul;
+              }
               if (links && links.length > 0) {
                 applySmartLinksAtTime(qEval.params, links, qTime, (t) => opts.evaluateAt(t).params);
               }
               lastEvalRes = qEval;
-              copyPhysicsInto(steppedExportPhys, exportPhys);
+              if (secFps === 0) copyPhysicsInto(steppedExportPhys, exportPhys);
             }
             drawEval = lastEvalRes;
-            drawPhys = steppedExportPhys;
             drawTime = lastExportBucket / stepFps;
+          }
+          if (secFps > 0) {
+            const secBucket = Math.floor(timeSec * secFps);
+            if (secBucket !== lastSecExportBucket) {
+              lastSecExportBucket = secBucket;
+              copyPhysicsInto(steppedExportPhys, exportPhys);
+            }
+            drawPhys = steppedExportPhys;
+          } else if (stepFps > 0) {
+            drawPhys = steppedExportPhys;
+          }
+
+          const invDt = dt > 0.001 ? 1 / dt : 60;
+          const liveVx = Math.max(
+            -2.5,
+            Math.min(
+              2.5,
+              ((rawEval.params.angleX - prevExAngleX) * 0.06 +
+                (rawEval.params.bodyAngleX - prevExBodyX) * 0.08) *
+                invDt *
+                0.04
+            )
+          );
+          const liveVy = Math.max(
+            -2.5,
+            Math.min(2.5, (rawEval.params.angleY - prevExAngleY) * 0.06 * invDt * 0.04)
+          );
+          prevExAngleX = rawEval.params.angleX;
+          prevExAngleY = rawEval.params.angleY;
+          prevExBodyX = rawEval.params.bodyAngleX;
+          if (stepFps === 0 || bucketAdvanced) {
+            exSmearVec[0] = stepFps > 0 ? exSmearVec[0] * 0.45 + liveVx * 0.55 : liveVx;
+            exSmearVec[1] = stepFps > 0 ? exSmearVec[1] * 0.45 + liveVy * 0.55 : liveVy;
           }
 
           const ep = drawEval.params;
@@ -461,12 +522,19 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             customPins: drawEval.customPins,
             postFx,
             timeSec: drawTime,
+            smearVec: exSmearVec,
           });
         };
         const resetBeforeRender = () => {
           exportPhys = createInitialPhysicsState();
           lastExportBucket = -1;
+          lastSecExportBucket = -1;
           lastEvalRes = null;
+          prevExAngleX = 0;
+          prevExAngleY = 0;
+          prevExBodyX = 0;
+          exSmearVec[0] = 0;
+          exSmearVec[1] = 0;
         };
 
         if (opts.target === 'folder') {
@@ -519,35 +587,94 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         let exportPhys = createInitialPhysicsState();
         const steppedExportPhys = createInitialPhysicsState();
         let lastExportBucket = -1;
+        let lastSecExportBucket = -1;
         let lastEvalRes: StageTimelineEvalResult | null = null;
+        let prevExAngleX = 0;
+        let prevExAngleY = 0;
+        let prevExBodyX = 0;
+        const exSmearVec: [number, number] = [0, 0];
         const links = smartLinksRef.current;
         const renderAtTime = (timeSec: number, dt: number) => {
           const postFx = settingsRef.current.postFx;
-          const stepFps = stepFpsForMode(postFx?.steppedTiming);
+          const stepFps = stepFpsForPostFx(postFx);
+          const secFps =
+            postFx?.secondaryFps && postFx.secondaryFps > 0
+              ? Math.min(60, Math.max(1, Math.round(postFx.secondaryFps)))
+              : 0;
           const rawEval = opts.evaluateAt(timeSec);
+          if (settingsRef.current.autoBlink) {
+            const blinkMul = evaluateDeterministicBlink(timeSec, timelineSeedRef.current);
+            rawEval.params.eyeLOpen *= blinkMul;
+            rawEval.params.eyeROpen *= blinkMul;
+          }
           if (links && links.length > 0) {
             applySmartLinksAtTime(rawEval.params, links, timeSec, (t) => opts.evaluateAt(t).params);
           }
-          stepPhysics(exportPhys, rawEval.params, dt, settingsRef.current.physicsEnabled);
+          const bakedTrack = bakedPhysicsRefRef.current?.current ?? null;
+          if (bakedTrack) {
+            sampleBakedPhysics(bakedTrack, timeSec, exportPhys, rawEval.params.physicsMix ?? 1);
+          } else {
+            stepPhysics(exportPhys, rawEval.params, dt, settingsRef.current.physicsEnabled);
+          }
           let drawEval = rawEval;
           let drawPhys = exportPhys;
           let drawTime = timeSec;
+          let bucketAdvanced = false;
           if (stepFps > 0) {
             const bucket = Math.floor(timeSec * stepFps);
             if (bucket !== lastExportBucket || !lastEvalRes) {
               lastExportBucket = bucket;
+              bucketAdvanced = true;
               const qTime = bucket / stepFps;
               const qEval = opts.evaluateAt(qTime);
+              if (settingsRef.current.autoBlink) {
+                const blinkMul = evaluateDeterministicBlink(qTime, timelineSeedRef.current);
+                qEval.params.eyeLOpen *= blinkMul;
+                qEval.params.eyeROpen *= blinkMul;
+              }
               if (links && links.length > 0) {
                 applySmartLinksAtTime(qEval.params, links, qTime, (t) => opts.evaluateAt(t).params);
               }
               lastEvalRes = qEval;
-              copyPhysicsInto(steppedExportPhys, exportPhys);
+              if (secFps === 0) copyPhysicsInto(steppedExportPhys, exportPhys);
             }
             drawEval = lastEvalRes;
-            drawPhys = steppedExportPhys;
             drawTime = lastExportBucket / stepFps;
           }
+          if (secFps > 0) {
+            const secBucket = Math.floor(timeSec * secFps);
+            if (secBucket !== lastSecExportBucket) {
+              lastSecExportBucket = secBucket;
+              copyPhysicsInto(steppedExportPhys, exportPhys);
+            }
+            drawPhys = steppedExportPhys;
+          } else if (stepFps > 0) {
+            drawPhys = steppedExportPhys;
+          }
+
+          const invDt = dt > 0.001 ? 1 / dt : 60;
+          const liveVx = Math.max(
+            -2.5,
+            Math.min(
+              2.5,
+              ((rawEval.params.angleX - prevExAngleX) * 0.06 +
+                (rawEval.params.bodyAngleX - prevExBodyX) * 0.08) *
+                invDt *
+                0.04
+            )
+          );
+          const liveVy = Math.max(
+            -2.5,
+            Math.min(2.5, (rawEval.params.angleY - prevExAngleY) * 0.06 * invDt * 0.04)
+          );
+          prevExAngleX = rawEval.params.angleX;
+          prevExAngleY = rawEval.params.angleY;
+          prevExBodyX = rawEval.params.bodyAngleX;
+          if (stepFps === 0 || bucketAdvanced) {
+            exSmearVec[0] = stepFps > 0 ? exSmearVec[0] * 0.45 + liveVx * 0.55 : liveVx;
+            exSmearVec[1] = stepFps > 0 ? exSmearVec[1] * 0.45 + liveVy * 0.55 : liveVy;
+          }
+
           const ep = drawEval.params;
           const baseCam = cameraRef.current;
           const shakeAmt = (ep.camShake ?? 0) * 0.015;
@@ -565,12 +692,19 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             customPins: drawEval.customPins,
             postFx,
             timeSec: drawTime,
+            smearVec: exSmearVec,
           });
         };
         const resetBeforeRender = () => {
           exportPhys = createInitialPhysicsState();
           lastExportBucket = -1;
+          lastSecExportBucket = -1;
           lastEvalRes = null;
+          prevExAngleX = 0;
+          prevExAngleY = 0;
+          prevExBodyX = 0;
+          exSmearVec[0] = 0;
+          exSmearVec[1] = 0;
         };
         return renderPngFramesBatch(
           canvas,
@@ -600,36 +734,93 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         let exportPhys = createInitialPhysicsState();
         const steppedExportPhys = createInitialPhysicsState();
         let lastExportBucket = -1;
+        let lastSecExportBucket = -1;
         let lastEvalRes: StageTimelineEvalResult | null = null;
+        let prevExAngleX = 0;
+        let prevExAngleY = 0;
+        let prevExBodyX = 0;
+        const exSmearVec: [number, number] = [0, 0];
         const links = smartLinksRef.current;
         const renderAtTime = (timeSec: number, dt: number) => {
           const postFx = settingsRef.current.postFx;
-          const stepFps = stepFpsForMode(postFx?.steppedTiming);
+          const stepFps = stepFpsForPostFx(postFx);
+          const secFps =
+            postFx?.secondaryFps && postFx.secondaryFps > 0
+              ? Math.min(60, Math.max(1, Math.round(postFx.secondaryFps)))
+              : 0;
           const rawEval = opts.evaluateAt(timeSec);
+          if (settingsRef.current.autoBlink) {
+            const blinkMul = evaluateDeterministicBlink(timeSec, timelineSeedRef.current);
+            rawEval.params.eyeLOpen *= blinkMul;
+            rawEval.params.eyeROpen *= blinkMul;
+          }
           if (links && links.length > 0) {
             applySmartLinksAtTime(rawEval.params, links, timeSec, (t) => opts.evaluateAt(t).params);
           }
-          // Physics ALWAYS advances smoothly at full export FPS
-          stepPhysics(exportPhys, rawEval.params, dt, settingsRef.current.physicsEnabled);
+          const bakedTrack = bakedPhysicsRefRef.current?.current ?? null;
+          if (bakedTrack) {
+            sampleBakedPhysics(bakedTrack, timeSec, exportPhys, rawEval.params.physicsMix ?? 1);
+          } else {
+            stepPhysics(exportPhys, rawEval.params, dt, settingsRef.current.physicsEnabled);
+          }
 
           let drawEval = rawEval;
           let drawPhys = exportPhys;
           let drawTime = timeSec;
+          let bucketAdvanced = false;
           if (stepFps > 0) {
             const bucket = Math.floor(timeSec * stepFps);
             if (bucket !== lastExportBucket || !lastEvalRes) {
               lastExportBucket = bucket;
+              bucketAdvanced = true;
               const qTime = bucket / stepFps;
               const qEval = opts.evaluateAt(qTime);
+              if (settingsRef.current.autoBlink) {
+                const blinkMul = evaluateDeterministicBlink(qTime, timelineSeedRef.current);
+                qEval.params.eyeLOpen *= blinkMul;
+                qEval.params.eyeROpen *= blinkMul;
+              }
               if (links && links.length > 0) {
                 applySmartLinksAtTime(qEval.params, links, qTime, (t) => opts.evaluateAt(t).params);
               }
               lastEvalRes = qEval;
-              copyPhysicsInto(steppedExportPhys, exportPhys);
+              if (secFps === 0) copyPhysicsInto(steppedExportPhys, exportPhys);
             }
             drawEval = lastEvalRes;
-            drawPhys = steppedExportPhys;
             drawTime = lastExportBucket / stepFps;
+          }
+          if (secFps > 0) {
+            const secBucket = Math.floor(timeSec * secFps);
+            if (secBucket !== lastSecExportBucket) {
+              lastSecExportBucket = secBucket;
+              copyPhysicsInto(steppedExportPhys, exportPhys);
+            }
+            drawPhys = steppedExportPhys;
+          } else if (stepFps > 0) {
+            drawPhys = steppedExportPhys;
+          }
+
+          const invDt = dt > 0.001 ? 1 / dt : 60;
+          const liveVx = Math.max(
+            -2.5,
+            Math.min(
+              2.5,
+              ((rawEval.params.angleX - prevExAngleX) * 0.06 +
+                (rawEval.params.bodyAngleX - prevExBodyX) * 0.08) *
+                invDt *
+                0.04
+            )
+          );
+          const liveVy = Math.max(
+            -2.5,
+            Math.min(2.5, (rawEval.params.angleY - prevExAngleY) * 0.06 * invDt * 0.04)
+          );
+          prevExAngleX = rawEval.params.angleX;
+          prevExAngleY = rawEval.params.angleY;
+          prevExBodyX = rawEval.params.bodyAngleX;
+          if (stepFps === 0 || bucketAdvanced) {
+            exSmearVec[0] = stepFps > 0 ? exSmearVec[0] * 0.45 + liveVx * 0.55 : liveVx;
+            exSmearVec[1] = stepFps > 0 ? exSmearVec[1] * 0.45 + liveVy * 0.55 : liveVy;
           }
 
           const ep = drawEval.params;
@@ -649,12 +840,19 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             customPins: drawEval.customPins,
             postFx,
             timeSec: drawTime,
+            smearVec: exSmearVec,
           });
         };
         const resetBeforeRender = () => {
           exportPhys = createInitialPhysicsState();
           lastExportBucket = -1;
+          lastSecExportBucket = -1;
           lastEvalRes = null;
+          prevExAngleX = 0;
+          prevExAngleY = 0;
+          prevExBodyX = 0;
+          exSmearVec[0] = 0;
+          exSmearVec[1] = 0;
         };
 
         return exportAnimatedClip(
@@ -752,6 +950,11 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     const steppedParams: RigParams = { ...smoothParamsRef.current };
     const steppedPhys = createInitialPhysicsState();
     let lastStepBucket = -1;
+    let lastSecStepBucket = -1;
+    let prevSmearAngleX = smoothParamsRef.current.angleX;
+    let prevSmearAngleY = smoothParamsRef.current.angleY;
+    let prevSmearBodyX = smoothParamsRef.current.bodyAngleX;
+    const smearVecPool: [number, number] = [0, 0];
 
     // Auto-blink state machine
     let nextBlinkAt = performance.now() + 2600;
@@ -968,24 +1171,57 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         stepPhysics(physicsRef.current, sp, dt, s.physicsEnabled);
       }
 
-      // Quantize rendered pose/physics when Stepped Anime Timing (2s = 12fps / 3s = 8fps) is active
+      // Quantize rendered pose/physics when Stepped Anime Timing (0..60 FPS + optional On-Twos secondaryFps) is active
       const postFx = s.postFx;
-      const stepFps = stepFpsForMode(postFx?.steppedTiming);
+      const stepFps = stepFpsForPostFx(postFx);
+      const secFps =
+        postFx?.secondaryFps && postFx.secondaryFps > 0
+          ? Math.min(60, Math.max(1, Math.round(postFx.secondaryFps)))
+          : 0;
       let drawParams = sp;
       let drawPhys = physicsRef.current;
       let drawTimeSec = now * 0.001;
+      let stepBucketAdvanced = false;
       if (stepFps > 0) {
         const bucket = Math.floor(drawTimeSec * stepFps);
         if (bucket !== lastStepBucket) {
           lastStepBucket = bucket;
+          stepBucketAdvanced = true;
           Object.assign(steppedParams, sp);
-          copyPhysicsInto(steppedPhys, physicsRef.current);
+          if (secFps === 0) copyPhysicsInto(steppedPhys, physicsRef.current);
         }
         drawParams = steppedParams;
-        drawPhys = steppedPhys;
         drawTimeSec = bucket / stepFps;
       } else {
         lastStepBucket = -1;
+      }
+      if (secFps > 0) {
+        const secBucket = Math.floor((now * 0.001) * secFps);
+        if (secBucket !== lastSecStepBucket) {
+          lastSecStepBucket = secBucket;
+          copyPhysicsInto(steppedPhys, physicsRef.current);
+        }
+        drawPhys = steppedPhys;
+      } else if (stepFps > 0) {
+        drawPhys = steppedPhys;
+      } else {
+        lastSecStepBucket = -1;
+      }
+
+      // Compute lightweight 0-GC head/body velocity vector for 2D Velocity Smear
+      // Use live unquantized `sp` and hold across stepped anime frames so smear never flickers at 12/24fps
+      const invDt = dt > 0.001 ? 1 / dt : 60;
+      const liveVx = Math.max(
+        -2.5,
+        Math.min(2.5, ((sp.angleX - prevSmearAngleX) * 0.06 + (sp.bodyAngleX - prevSmearBodyX) * 0.08) * invDt * 0.04)
+      );
+      const liveVy = Math.max(-2.5, Math.min(2.5, ((sp.angleY - prevSmearAngleY) * 0.06) * invDt * 0.04));
+      prevSmearAngleX = sp.angleX;
+      prevSmearAngleY = sp.angleY;
+      prevSmearBodyX = sp.bodyAngleX;
+      if (stepFps === 0 || stepBucketAdvanced) {
+        smearVecPool[0] = stepFps > 0 ? smearVecPool[0] * 0.45 + liveVx * 0.55 : liveVx;
+        smearVecPool[1] = stepFps > 0 ? smearVecPool[1] * 0.45 + liveVy * 0.55 : liveVy;
       }
 
       // Combine user camera with Timeline Camera Track (zoom/pan/beat shake)
@@ -1017,6 +1253,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         customPins: isTl ? timelinePinsRefRef.current?.current : undefined,
         postFx,
         timeSec: drawTimeSec,
+        smearVec: smearVecPool,
         ghostPasses: activeGhosts,
       });
 
@@ -1305,8 +1542,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           <div className={`absolute bottom-3 sm:bottom-14 left-0 w-3.5 h-3.5 sm:w-4 sm:h-4 border-b-2 border-l-2 ${cropColor}`} />
           <div className={`absolute bottom-3 sm:bottom-14 right-0 w-3.5 h-3.5 sm:w-4 sm:h-4 border-b-2 border-r-2 ${cropColor}`} />
           <div
-            className={`hidden sm:block absolute top-0.5 right-6 font-mono-num text-[10px] tracking-widest uppercase ${
-              isDarkStage ? 'text-white/30' : 'text-[#1a1917]/30'
+            className={`hidden lg:block absolute top-1 right-6 font-mono-num text-[10px] tracking-widest uppercase ${
+              isDarkStage ? 'text-white/50' : 'text-[var(--kr-muted)]'
             }`}
           >
             ARTBOARD · {model.width}×{model.height} · ZOOM {Math.round(camera.zoom * 100)}%
@@ -1382,7 +1619,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       {/* Interactive Custom Rig Pins Overlay (hidden while recording) */}
       {(showRigPins || placingRigPin) && !isRecording && (
         <div
-          className={`absolute inset-0 z-30 ${placingRigPin ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'}`}
+          className={`absolute inset-0 z-30 ${placingRigPin || draggingCustomPin ? 'pointer-events-auto' : 'pointer-events-none'} ${placingRigPin ? 'cursor-crosshair' : ''}`}
           onPointerDown={(e) => {
             if (!placingRigPin || !onPlaceRigPin || !containerRef.current) return;
             e.stopPropagation();
@@ -1427,6 +1664,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             }
           }}
           onPointerUp={() => setDraggingCustomPin(null)}
+          onPointerCancel={() => setDraggingCustomPin(null)}
         >
           {(model.customPins || []).map((pin) => {
             const pos = normToStagePercent(pin.x + pin.dx, pin.y + pin.dy);
@@ -1437,6 +1675,11 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                 style={{ left: pos.left, top: pos.top }}
                 onPointerDown={(e) => {
                   e.stopPropagation();
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore synthetic pointer events
+                  }
                   onSelectRigPin?.(pin.id);
                   const moveAnchor = e.altKey;
                   setDraggingCustomPin({
@@ -1448,6 +1691,13 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                     origValY: moveAnchor ? pin.y : pin.dy,
                   });
                 }}
+                onPointerUp={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  setDraggingCustomPin(null);
+                }}
+                onPointerCancel={() => setDraggingCustomPin(null)}
                 className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 p-1.5 group cursor-move touch-none"
               >
                 <div

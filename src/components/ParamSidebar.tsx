@@ -49,6 +49,8 @@ interface ParamSidebarProps {
   params: RigParams;
   liveParams: RigParams;
   onParamChange: <K extends keyof RigParams>(key: K, value: RigParams[K]) => void;
+  onParamDragStart?: (key: keyof RigParams) => void;
+  onParamDragEnd?: (key: keyof RigParams) => void;
   onResetParams: () => void;
   className?: string;
   onClose?: () => void;
@@ -111,6 +113,8 @@ interface FaderRowProps {
   filterMode?: ParamFilterMode;
   onToggleBind?: () => void;
   onQuickKey?: () => void;
+  onDragStartParam?: () => void;
+  onDragEndParam?: () => void;
   onChange: (val: number) => void;
 }
 
@@ -134,8 +138,25 @@ const FaderRow: React.FC<FaderRowProps> = ({
   filterMode = 'all',
   onToggleBind,
   onQuickKey,
+  onDragStartParam,
+  onDragEndParam,
   onChange,
 }) => {
+  const draggingRef = React.useRef(false);
+  const startSliderDrag = () => {
+    if (draggingRef.current) return;
+    draggingRef.current = true;
+    onDragStartParam?.();
+    const finish = () => {
+      if (!draggingRef.current) return;
+      draggingRef.current = false;
+      onDragEndParam?.();
+      window.removeEventListener('pointerup', finish, true);
+      window.removeEventListener('pointercancel', finish, true);
+    };
+    window.addEventListener('pointerup', finish, true);
+    window.addEventListener('pointercancel', finish, true);
+  };
   const defaultVal = DEFAULT_RIG_PARAMS[paramKey] ?? 0;
   const isModified = Math.abs(value - defaultVal) > 0.005;
   if (filterMode === 'clip' && !boundInClip && !isAnimatedNow) return null;
@@ -155,22 +176,34 @@ const FaderRow: React.FC<FaderRowProps> = ({
   const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
   const hasCenterZero = min < 0 && max > 0;
   const zeroPct = hasCenterZero ? ((0 - min) / (max - min)) * 100 : 0;
-  const fillColor = warm ? '#E85D2A' : '#254EDB';
+  const fillColor = warm ? '#E85D2A' : 'var(--kr-accent)';
 
   const trackBg = hasCenterZero
-    ? `linear-gradient(to right, #E5E0D7 0%, #E5E0D7 ${Math.min(zeroPct, pct)}%, ${fillColor} ${Math.min(
+    ? `linear-gradient(to right, var(--kr-border) 0%, var(--kr-border) ${Math.min(zeroPct, pct)}%, ${fillColor} ${Math.min(
         zeroPct,
         pct
-      )}%, ${fillColor} ${Math.max(zeroPct, pct)}%, #E5E0D7 ${Math.max(zeroPct, pct)}%, #E5E0D7 100%)`
-    : `linear-gradient(to right, ${fillColor} 0%, ${fillColor} ${pct}%, #E5E0D7 ${pct}%, #E5E0D7 100%)`;
+      )}%, ${fillColor} ${Math.max(zeroPct, pct)}%, var(--kr-border) ${Math.max(zeroPct, pct)}%, var(--kr-border) 100%)`
+    : `linear-gradient(to right, ${fillColor} 0%, ${fillColor} ${pct}%, var(--kr-border) ${pct}%, var(--kr-border) 100%)`;
 
   const resetOne = () => onChange(defaultVal);
+  const handleDoubleClickRow = () => {
+    if (draggableToTimeline && onQuickKey) {
+      onQuickKey();
+      return;
+    }
+    resetOne();
+  };
 
   return (
     <div className="py-1">
       <div
         draggable={draggableToTimeline}
-        onDoubleClick={resetOne}
+        onDoubleClick={handleDoubleClickRow}
+        title={
+          draggableToTimeline
+            ? 'Kéo thanh trượt để xem trước · Double-click hoặc kéo xuống Track để nhập'
+            : 'Double-click để đặt lại mặc định'
+        }
         onDragStart={(e) => {
           if (!draggableToTimeline) return;
           e.dataTransfer.setData('application/x-komarig-param', paramKey);
@@ -225,7 +258,7 @@ const FaderRow: React.FC<FaderRowProps> = ({
                 onChange(Math.max(min, Math.min(max, parsed)));
               }
             }}
-            className="font-mono-num text-[10.5px] font-medium text-[#1A1917] bg-[#F2EFE8] border border-[#E4DFD5] focus:border-[#254EDB] focus:bg-white rounded px-1 py-0.5 w-[48px] text-right focus:outline-none"
+            className="font-mono-num text-[10.5px] font-medium text-[#1A1917] bg-[#F2EFE8] border border-[#E4DFD5] focus:border-[#254EDB] focus:bg-white rounded px-1 py-0.5 w-[60px] text-right focus:outline-none"
           />
           {draggableToTimeline && onQuickKey && (
             <Tip text="Key nhanh tham số này vào Timeline tại playhead">
@@ -256,10 +289,26 @@ const FaderRow: React.FC<FaderRowProps> = ({
           max={max}
           step={step}
           value={value}
-          onDoubleClick={resetOne}
+          onPointerDown={(e) => {
+            if (e.shiftKey) e.currentTarget.dataset.shift = '1';
+            else delete e.currentTarget.dataset.shift;
+            startSliderDrag();
+          }}
+          onPointerMove={(e) => {
+            if (e.buttons) {
+              if (e.shiftKey) e.currentTarget.dataset.shift = '1';
+              else delete e.currentTarget.dataset.shift;
+            }
+          }}
+          onDoubleClick={handleDoubleClickRow}
+          title={
+            draggableToTimeline
+              ? 'Kéo để xem trước · Giữ Shift để kéo mịn · Double-click để nhập vào Track'
+              : 'Kéo để chỉnh · Giữ Shift để kéo mịn · Double-click để đặt lại'
+          }
           onChange={(e) => {
             const nextVal = parseFloat(e.target.value);
-            if ((e.nativeEvent as MouseEvent).shiftKey) {
+            if (e.currentTarget.dataset.shift === '1') {
               const fine = value + (nextVal - value) * 0.25;
               onChange(Math.max(min, Math.min(max, Number(fine.toFixed(3)))));
             } else {
@@ -333,6 +382,8 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
   params,
   liveParams,
   onParamChange,
+  onParamDragStart,
+  onParamDragEnd,
   onResetParams,
   className,
   onClose,
@@ -428,6 +479,8 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
     filterMode,
     onToggleBind: onToggleBindParam ? () => onToggleBindParam(k) : undefined,
     onQuickKey: onQuickKeyParam ? () => onQuickKeyParam(k) : undefined,
+    onDragStartParam: onParamDragStart ? () => onParamDragStart(k) : undefined,
+    onDragEndParam: onParamDragEnd ? () => onParamDragEnd(k) : undefined,
   });
 
   const showFace = tab === 'face' || tab === 'all';

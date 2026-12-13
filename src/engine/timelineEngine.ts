@@ -207,7 +207,7 @@ export function evaluateClipWeight(clip: TimelineClip, timeSec: number): number 
       const bz = clip.bezier;
       return u <= p
         ? evalCubicBezierY(bz[0], bz[1], bz[2], bz[3], u / p)
-        : 1 - evalCubicBezierY(bz[0], bz[1], bz[2], bz[3], (u - p) / (1 - p));
+        : Math.max(0, 1 - evalCubicBezierY(bz[0], bz[1], bz[2], bz[3], (u - p) / (1 - p)));
     }
     return u <= p
       ? Math.sin((u / p) * (Math.PI * 0.5))
@@ -253,7 +253,7 @@ export function getActiveParamKeysAtTime(
   for (const tr of project.tracks) {
     if (hasSolo ? !tr.solo : tr.muted) continue;
     for (const clip of tr.clips) {
-      if (evaluateClipWeight(clip, timeSec) > 0.005) {
+      if (Math.abs(evaluateClipWeight(clip, timeSec)) > 0.005) {
         for (const k of Object.keys(clip.params) as Array<keyof RigParams>) {
           keys.add(k);
         }
@@ -339,10 +339,11 @@ export function evaluateTimeline(
         if (blendMode === 'additive') {
           out[key] = clamp(cur + (clipVal - meta.defaultVal) * w, meta.min, meta.max);
         } else if (blendMode === 'multiply') {
-          if (meta.defaultVal === 0) {
+          if (Math.abs(meta.defaultVal) < 0.001) {
             out[key] = clamp(cur * (1 + clipVal * w), meta.min, meta.max);
           } else {
-            out[key] = clamp(cur * (1 + (clipVal - 1) * w), meta.min, meta.max);
+            const factor = clipVal / meta.defaultVal;
+            out[key] = clamp(cur * (1 + (factor - 1) * w), meta.min, meta.max);
           }
         } else if (clip.curve === 'ramp' || clip.curve === 'hold') {
           const rw = clip.bezier ? w : Math.min(1, w);
@@ -387,7 +388,7 @@ export function evaluateTimelineZOverrides(
     for (let ci = 0; ci < clips.length; ci++) {
       const clip = clips[ci];
       if (!clip.zOverrides) continue;
-      if (evaluateClipWeight(clip, timeSec) <= 0.0005) continue;
+      if (Math.abs(evaluateClipWeight(clip, timeSec)) <= 0.0005) continue;
       if (!overrides) overrides = {};
       for (const partId in clip.zOverrides) {
         const zOff = clip.zOverrides[partId];
@@ -451,7 +452,7 @@ export function evaluateTimelinePins(
     for (let ci = 0; ci < clips.length; ci++) {
       const clip = clips[ci];
       if (!clip.pinOffsets) continue;
-      if (evaluateClipWeight(clip, timeSec) > 0.0005) {
+      if (Math.abs(evaluateClipWeight(clip, timeSec)) > 0.0005) {
         hasActivePinClip = true;
         break;
       }
@@ -502,7 +503,7 @@ export function evaluateTimelinePins(
       const pinOffsets = clip.pinOffsets;
       if (!pinOffsets) continue;
       const w = evaluateClipWeight(clip, timeSec);
-      if (w <= 0.0005) continue;
+      if (Math.abs(w) <= 0.0005) continue;
 
       for (let pi = 0; pi < count; pi++) {
         const pin = out[pi];

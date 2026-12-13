@@ -260,10 +260,10 @@ export function evaluateMotion(motionId: MotionId, t: number): Partial<RigParams
 }
 
 // ============================================================================
-// Bake Physics to Timeline (17 floats / frame, 0-GC runtime sampling)
+// Bake Physics to Timeline (19 floats / frame, 0-GC runtime sampling)
 // ============================================================================
 
-const BAKED_STRIDE = 17;
+const BAKED_STRIDE = 19;
 
 export interface BakedPhysicsTrack {
   fps: number;
@@ -290,6 +290,8 @@ function packPhysicsFrame(data: Float32Array, offset: number, s: PhysicsState): 
   data[offset + 14] = s.bust.offsetY;
   data[offset + 15] = s.bust.offsetX;
   data[offset + 16] = s.bounce.offsetY;
+  data[offset + 17] = s.bounce.velY;
+  data[offset + 18] = s.windPhase;
 }
 
 export function bakePhysicsTimeline(opts: {
@@ -370,4 +372,6 @@ export function sampleBakedPhysics(
   out.bust.offsetY = (d[o0 + 14] + (d[o1 + 14] - d[o0 + 14]) * alpha) * mix;
   out.bust.offsetX = (d[o0 + 15] + (d[o1 + 15] - d[o0 + 15]) * alpha) * mix;
   out.bounce.offsetY = (d[o0 + 16] + (d[o1 + 16] - d[o0 + 16]) * alpha) * mix;
+  out.bounce.velY = (d[o0 + 17] + (d[o1 + 17] - d[o0 + 17]) * alpha) * mix;
+  out.windPhase = d[o0 + 18] + (d[o1 + 18] - d[o0 + 18]) * alpha;
 }

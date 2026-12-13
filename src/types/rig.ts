@@ -168,6 +168,13 @@ export interface RigPart {
   variantGroup?: string;
   sourceLayerKey?: string;
   blendMode?: PartBlendMode; // V3.0 optional blend mode (default 'normal')
+  /** V3.5 Deep Inspector per-part physics tuning multipliers (1.0 = default) */
+  physicsScale?: {
+    stiffness?: number; // 0.3 .. 2.5
+    damping?: number; // 0.3 .. 2.5
+    wind?: number; // 0 .. 2.5
+    amplitude?: number; // 0 .. 2.5
+  };
 }
 
 export interface AvatarModel {
@@ -200,7 +207,32 @@ export interface PostFxSettings {
   chromatic: number; // 0 .. 1 RGB split
   impactFrame: number; // 0 .. 1 anime high-contrast impact frame
   bloom: number; // 0 .. 1 selective bloom
-  steppedTiming: SteppedTimingMode; // 'smooth' | '2s' (12fps) | '3s' (8fps)
+  steppedTiming: SteppedTimingMode; // Legacy 'smooth' | '2s' (12fps) | '3s' (8fps)
+  /** V3.5 Traditional Anime Lab continuous FPS (0 = smooth 60fps, 1..60 = exact stepped FPS) */
+  targetFps?: number;
+  /** V3.5 On-Ones / On-Twos split: optional separate FPS for secondary physics/hair (0 = follow targetFps) */
+  secondaryFps?: number;
+  /** V3.5 35mm cel film gate weave subtle frame jitter (0..1) */
+  gateWeave?: number;
+  /** V3.5 Cel ink edge crispness (0..1) */
+  celCrisp?: number;
+  /** V3.5 Anime soft diffusion glow (Shinkai/Ufotable style, 0..1) */
+  diffusion?: number;
+  /** V3.5 35mm film grain texture (0..1) */
+  filmGrain?: number;
+  /** V3.5 Action manga radial speedlines (0..1) */
+  speedlines?: number;
+  /** V3.5 Cinematic vignette (0..1) */
+  vignette?: number;
+  /** V3.5 Manga halftone screen dots (0..1) */
+  halftone?: number;
+  /** V3.5 Lightweight GPU Color Grading */
+  colorExposure?: number; // -0.5 .. +0.5
+  colorContrast?: number; // 0.6 .. 1.6 (default 1)
+  colorSaturation?: number; // 0 .. 2 (default 1)
+  colorTemp?: number; // -1 (cool) .. +1 (warm)
+  /** V3.5 2D Velocity Smear / Motion trail intensity (0..1) */
+  smearStrength?: number;
 }
 
 export const DEFAULT_POST_FX: PostFxSettings = {
@@ -214,6 +246,20 @@ export const DEFAULT_POST_FX: PostFxSettings = {
   impactFrame: 0,
   bloom: 0,
   steppedTiming: 'smooth',
+  targetFps: 0,
+  secondaryFps: 0,
+  gateWeave: 0,
+  celCrisp: 0,
+  diffusion: 0,
+  filmGrain: 0,
+  speedlines: 0,
+  vignette: 0,
+  halftone: 0,
+  colorExposure: 0,
+  colorContrast: 1,
+  colorSaturation: 1,
+  colorTemp: 0,
+  smearStrength: 0,
 };
 
 export interface ReferenceBgConfig {
