@@ -13,6 +13,8 @@ import {
   Sparkles,
   Camera,
   Activity,
+  Search,
+  Plus,
 } from 'lucide-react';
 import type { RigParams } from '../types/rig';
 import { useI18n } from '../i18n/I18nContext';
@@ -36,9 +38,12 @@ interface ParamSidebarProps {
   enableDragToTimeline?: boolean;
   showCameraSection?: boolean;
   onToggleBindParam?: (key: keyof RigParams) => void;
+  animatedParamKeys?: Set<keyof RigParams>;
+  onQuickKeyParam?: (key: keyof RigParams) => void;
 }
 
 type InspectorTab = 'face' | 'physics' | 'all';
+type ParamFilterMode = 'all' | 'clip' | 'modified';
 
 interface FaderRowProps {
   paramKey: keyof RigParams;
@@ -55,7 +60,11 @@ interface FaderRowProps {
   clipColor?: string;
   showBindToggle?: boolean;
   draggableToTimeline?: boolean;
+  isAnimatedNow?: boolean;
+  filterQuery?: string;
+  filterMode?: ParamFilterMode;
   onToggleBind?: () => void;
+  onQuickKey?: () => void;
   onChange: (val: number) => void;
 }
 
@@ -74,15 +83,33 @@ const FaderRow: React.FC<FaderRowProps> = ({
   clipColor = '#254EDB',
   showBindToggle = false,
   draggableToTimeline = false,
+  isAnimatedNow = false,
+  filterQuery = '',
+  filterMode = 'all',
   onToggleBind,
+  onQuickKey,
   onChange,
 }) => {
+  const defaultVal = DEFAULT_RIG_PARAMS[paramKey] ?? 0;
+  const isModified = Math.abs(value - defaultVal) > 0.005;
+  if (filterMode === 'clip' && !boundInClip && !isAnimatedNow) return null;
+  if (filterMode === 'modified' && !isModified) return null;
+  if (filterQuery) {
+    const q = filterQuery.toLowerCase();
+    if (
+      !label.toLowerCase().includes(q) &&
+      !paramCode.toLowerCase().includes(q) &&
+      !paramKey.toLowerCase().includes(q)
+    ) {
+      return null;
+    }
+  }
+
   const displayVal = liveValue !== undefined ? liveValue : value;
   const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
   const hasCenterZero = min < 0 && max > 0;
   const zeroPct = hasCenterZero ? ((0 - min) / (max - min)) * 100 : 0;
   const fillColor = warm ? '#E85D2A' : '#254EDB';
-  const defaultVal = DEFAULT_RIG_PARAMS[paramKey] ?? 0;
 
   const trackBg = hasCenterZero
     ? `linear-gradient(to right, #E5E0D7 0%, #E5E0D7 ${Math.min(zeroPct, pct)}%, ${fillColor} ${Math.min(
@@ -110,6 +137,12 @@ const FaderRow: React.FC<FaderRowProps> = ({
       >
         <div className="flex items-center gap-1 min-w-0">
           {draggableToTimeline && <GripVertical className="w-3 h-3 text-[#B5AEA2] shrink-0" />}
+          {isAnimatedNow && (
+            <span
+              title="Đang hoạt động tại playhead"
+              className="w-1.5 h-1.5 rounded-full bg-[#10B981] shrink-0"
+            />
+          )}
           {showBindToggle && (
             <Tip text={boundInClip ? 'Gỡ khỏi clip' : 'Gắn vào clip'}>
               <button
@@ -133,20 +166,36 @@ const FaderRow: React.FC<FaderRowProps> = ({
           <span className="text-[9px] font-mono-num text-[#9B958B] truncate">{paramCode}</span>
         </div>
 
-        <input
-          type="number"
-          min={min}
-          max={max}
-          step={step}
-          value={Number(displayVal.toFixed(decimals))}
-          onChange={(e) => {
-            const parsed = parseFloat(e.target.value);
-            if (!Number.isNaN(parsed)) {
-              onChange(Math.max(min, Math.min(max, parsed)));
-            }
-          }}
-          className="font-mono-num text-[10.5px] font-medium text-[#1A1917] bg-[#F2EFE8] border border-[#E4DFD5] focus:border-[#254EDB] focus:bg-white rounded px-1 py-0.5 w-[48px] text-right focus:outline-none"
-        />
+        <div className="flex items-center gap-1 shrink-0">
+          <input
+            type="number"
+            min={min}
+            max={max}
+            step={step}
+            value={Number(displayVal.toFixed(decimals))}
+            onChange={(e) => {
+              const parsed = parseFloat(e.target.value);
+              if (!Number.isNaN(parsed)) {
+                onChange(Math.max(min, Math.min(max, parsed)));
+              }
+            }}
+            className="font-mono-num text-[10.5px] font-medium text-[#1A1917] bg-[#F2EFE8] border border-[#E4DFD5] focus:border-[#254EDB] focus:bg-white rounded px-1 py-0.5 w-[48px] text-right focus:outline-none"
+          />
+          {draggableToTimeline && onQuickKey && (
+            <Tip text="Key nhanh tham số này vào Timeline tại playhead">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickKey();
+                }}
+                className="p-0.5 rounded border border-[#E4DFD5] bg-white text-[#7A746B] hover:text-[#254EDB] hover:border-[#254EDB]/40 transition cursor-pointer"
+              >
+                <Plus className="w-2.5 h-2.5" />
+              </button>
+            </Tip>
+          )}
+        </div>
       </div>
       <div className="relative flex items-center">
         {hasCenterZero && (
@@ -246,11 +295,17 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
   enableDragToTimeline = false,
   showCameraSection = false,
   onToggleBindParam,
+  animatedParamKeys,
+  onQuickKeyParam,
 }) => {
   const [tab, setTab] = useState<InspectorTab>('all');
   const [sections, setSections] = useState<Record<string, boolean>>(loadSections);
   const [linkBrows, setLinkBrows] = useState<boolean>(true);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [filterMode, setFilterMode] = useState<ParamFilterMode>('all');
   const { t } = useI18n();
+
+  const forceOpenAll = searchQuery.trim().length > 0 || filterMode !== 'all';
 
   const toggleSec = (k: string) => {
     setSections((prev) => {
@@ -274,7 +329,11 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
     clipColor: activeClipBadge?.color || '#254EDB',
     showBindToggle: showBind,
     draggableToTimeline: enableDragToTimeline,
+    isAnimatedNow: Boolean(animatedParamKeys?.has(k)),
+    filterQuery: searchQuery.trim(),
+    filterMode,
     onToggleBind: onToggleBindParam ? () => onToggleBindParam(k) : undefined,
+    onQuickKey: onQuickKeyParam ? () => onQuickKeyParam(k) : undefined,
   });
 
   const showFace = tab === 'face' || tab === 'all';
@@ -340,6 +399,49 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
           ))}
         </div>
 
+        {/* Quick Search & Filter Bar for 33 Params */}
+        <div className="flex items-center gap-1">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3 h-3 text-[#8C867C] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm tham số..."
+              className="w-full rounded-md border border-[#DFD9CE] bg-white pl-6 pr-5 py-0.5 text-[10.5px] text-[#1A1917] placeholder:text-[#A39D93] focus:outline-none focus:border-[#254EDB]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#8C867C] hover:text-[#1A1917] cursor-pointer"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
+          <div className="inline-flex rounded-md bg-[#E9E4DA] p-0.5 shrink-0 text-[9.5px]">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'clip', label: 'Clip' },
+                { id: 'modified', label: 'Đổi' },
+              ] as Array<{ id: ParamFilterMode; label: string }>
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFilterMode(f.id)}
+                className={`px-1.5 py-0.5 rounded font-medium cursor-pointer ${
+                  filterMode === f.id ? 'bg-white text-[#254EDB] font-semibold shadow-xs' : 'text-[#6D675F]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {activeClipBadge && (
           <div className="flex items-center justify-between gap-1.5 rounded-md bg-white border border-[#E2DDD3] px-2 py-1 text-[10.5px]">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -366,7 +468,7 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
               colorClass="text-[#254EDB]"
               icon={<span className="w-1.5 h-1.5 rounded-full bg-[#254EDB]" />}
               rightBadge={<span className="font-mono-num text-[9.5px] text-[#9E978D]">±30°</span>}
-              open={sections.head !== false}
+              open={forceOpenAll || sections.head !== false}
               onToggle={() => toggleSec('head')}
             >
               <FaderRow
@@ -409,7 +511,7 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
               title={t('param.secFace')}
               colorClass="text-[#0D9488]"
               icon={<Smile className="w-3 h-3" />}
-              open={sections.face !== false}
+              open={forceOpenAll || sections.face !== false}
               onToggle={() => toggleSec('face')}
             >
               <FaderRow
@@ -525,7 +627,7 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
                   </button>
                 </Tip>
               }
-              open={Boolean(sections.facialExt)}
+              open={forceOpenAll || Boolean(sections.facialExt)}
               onToggle={() => toggleSec('facialExt')}
             >
               <FaderRow
@@ -615,7 +717,7 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
               title="Hông & Thân dưới"
               colorClass="text-[#D97706]"
               icon={<Activity className="w-3 h-3" />}
-              open={sections.hip !== false}
+              open={forceOpenAll || sections.hip !== false}
               onToggle={() => toggleSec('hip')}
             >
               <FaderRow
@@ -649,7 +751,7 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
               title={t('param.secPhysics')}
               colorClass="text-[#E85D2A]"
               icon={<Wind className="w-3 h-3" />}
-              open={sections.physics !== false}
+              open={forceOpenAll || sections.physics !== false}
               onToggle={() => toggleSec('physics')}
             >
               <FaderRow
@@ -753,7 +855,7 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
             title="Camera Track"
             colorClass="text-[#0284C7]"
             icon={<Camera className="w-3 h-3" />}
-            open={Boolean(sections.camera)}
+            open={forceOpenAll || Boolean(sections.camera)}
             onToggle={() => toggleSec('camera')}
           >
             <FaderRow

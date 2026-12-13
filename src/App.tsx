@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles,
   Download,
@@ -65,11 +65,20 @@ import {
   type TimelineClip,
   type TimelineProject,
   PARAM_META,
+  createBlinkClip,
   createDefaultTimeline,
   createEmptyClip,
+  createHappyBounceClip,
+  createHeadSwayClip,
+  createHipSwayClips,
+  createNodClip,
   createPopClip,
+  createWindGustClip,
+  createWinkClip,
+  createZoomPopClip,
   evaluateTimeline,
   evaluateTimelineVisibility,
+  getActiveParamKeysAtTime,
   loadSavedTimeline,
   loadTimelineMacros,
   saveTimelineMacros,
@@ -220,6 +229,8 @@ export default function App() {
   const [timelinePlaying, setTimelinePlaying] = useState<boolean>(false);
   const [timelineLoop, setTimelineLoop] = useState<boolean>(true);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [selectedTrackId, setSelectedTrackId] = useState<string>('');
+  const [showSafeFrame, setShowSafeFrame] = useState<boolean>(false);
   const [isTimelineRecording, setIsTimelineRecording] = useState<boolean>(false);
   const [pngExportProgress, setPngExportProgress] = useState<string | null>(null);
   const [exportFraming, setExportFraming] = useState<RecordingFramingMode>(() => {
@@ -307,6 +318,8 @@ export default function App() {
   const timelineTimeRef = useRef<number>(0);
   const timelineProjectRef = useRef<TimelineProject>(timelineProject);
   timelineProjectRef.current = timelineProject;
+  const selectedTrackIdRef = useRef<string>(selectedTrackId);
+  selectedTrackIdRef.current = selectedTrackId;
   const timelineLoopRef = useRef<boolean>(timelineLoop);
   timelineLoopRef.current = timelineLoop;
   const timelinePlayingRef = useRef<boolean>(timelinePlaying);
@@ -638,7 +651,9 @@ export default function App() {
           label: PARAM_META[key].short,
           params: { [key]: value },
         };
-        const targetTrackId = timelineProjectRef.current.tracks[0]?.id;
+        const targetTrackId =
+          timelineProjectRef.current.tracks.find((t) => t.id === selectedTrackIdRef.current && !t.locked)?.id ||
+          timelineProjectRef.current.tracks.find((t) => !t.locked)?.id;
         if (targetTrackId) {
           updateTimelineProject((prev) => ({
             ...prev,
@@ -1305,11 +1320,14 @@ export default function App() {
   );
 
   const handleInsertPresetClips = useCallback(
-    (clips: TimelineClip[], preferredTrackId?: string) => {
+    (clips: TimelineClip[], preferredTrackId?: string, explicitTrackId?: string) => {
       const dur = timelineProjectRef.current.durationSec;
+      const tracks = timelineProjectRef.current.tracks;
       const targetTrack =
-        timelineProjectRef.current.tracks.find((t) => t.id === preferredTrackId)?.id ||
-        timelineProjectRef.current.tracks[0]?.id;
+        (explicitTrackId && tracks.find((t) => t.id === explicitTrackId && !t.locked)?.id) ||
+        tracks.find((t) => t.id === selectedTrackIdRef.current && !t.locked)?.id ||
+        tracks.find((t) => t.id === preferredTrackId && !t.locked)?.id ||
+        tracks.find((t) => !t.locked)?.id;
       if (!targetTrack || clips.length === 0) return;
 
       const clamped = clips.map((clip) => {
@@ -1326,22 +1344,94 @@ export default function App() {
       }));
       const first = clamped[0];
       setSelectedClipId(first.id);
+      setSelectedTrackId(targetTrack);
       handleTimelineSeek(Number(((first.startSec + first.endSec) * 0.5).toFixed(2)));
     },
     [handleTimelineSeek, updateTimelineProject]
   );
 
-  const handleInsertMacro = useCallback((macro: SavedTimelineMacro) => {
-    const t0 = timelineTimeRef.current;
-    const shifted = macro.clips.map((c) => ({
-      ...c,
-      id: uid('clip'),
-      startSec: Number((c.startSec + t0).toFixed(2)),
-      endSec: Number((c.endSec + t0).toFixed(2)),
-      params: { ...c.params },
-    }));
-    handleInsertPresetClips(shifted);
-  }, [handleInsertPresetClips]);
+  const handleInsertMacro = useCallback(
+    (macro: SavedTimelineMacro, atTimeSec?: number, explicitTrackId?: string) => {
+      const t0 = atTimeSec !== undefined ? atTimeSec : timelineTimeRef.current;
+      const shifted = macro.clips.map((c) => ({
+        ...c,
+        id: uid('clip'),
+        startSec: Number((c.startSec + t0).toFixed(2)),
+        endSec: Number((c.endSec + t0).toFixed(2)),
+        params: { ...c.params },
+      }));
+      handleInsertPresetClips(shifted, undefined, explicitTrackId);
+    },
+    [handleInsertPresetClips]
+  );
+
+  const handleDropPresetAt = useCallback(
+    (presetId: string, timeSec: number, trackId?: string) => {
+      let clips: TimelineClip[] = [];
+      let preferred: string | undefined;
+      switch (presetId) {
+        case 'pop': clips = [createPopClip(timeSec)]; preferred = 'track_mouth'; break;
+        case 'pop2': clips = [createPopClip(timeSec), createPopClip(timeSec + 0.48)]; preferred = 'track_mouth'; break;
+        case 'hip': clips = createHipSwayClips(timeSec); preferred = 'track_body'; break;
+        case 'zoom': clips = [createZoomPopClip(timeSec)]; preferred = 'track_mouth'; break;
+        case 'blink': clips = [createBlinkClip(timeSec)]; preferred = 'track_eyes'; break;
+        case 'wink': clips = [createWinkClip(timeSec)]; preferred = 'track_eyes'; break;
+        case 'head': clips = [createHeadSwayClip(timeSec)]; preferred = 'track_body'; break;
+        case 'nod': clips = [createNodClip(timeSec)]; preferred = 'track_body'; break;
+        case 'happy': clips = [createHappyBounceClip(timeSec)]; preferred = 'track_body'; break;
+        case 'wind': clips = [createWindGustClip(timeSec)]; preferred = 'track_body'; break;
+        default: return;
+      }
+      handleInsertPresetClips(clips, preferred, trackId);
+    },
+    [handleInsertPresetClips]
+  );
+
+  const handleDropMacroAt = useCallback(
+    (macroId: string, timeSec: number, trackId?: string) => {
+      const found = macros.find((m) => m.id === macroId);
+      if (found) handleInsertMacro(found, timeSec, trackId);
+    },
+    [handleInsertMacro, macros]
+  );
+
+  const handleQuickKeyParam = useCallback(
+    (key: keyof RigParams) => {
+      const curVal = sidebarParams[key] ?? PARAM_META[key].defaultVal;
+      if (selectedClipId) {
+        updateTimelineProject((prev) => ({
+          ...prev,
+          tracks: prev.tracks.map((tr) =>
+            tr.locked
+              ? tr
+              : {
+                  ...tr,
+                  clips: tr.clips.map((c) =>
+                    c.id === selectedClipId ? { ...c, params: { ...c.params, [key]: curVal } } : c
+                  ),
+                }
+          ),
+        }));
+        return;
+      }
+      const tNow = timelineTimeRef.current;
+      const dur = timelineProjectRef.current.durationSec;
+      const startSec = Math.max(0, Math.min(dur - 0.15, tNow));
+      const endSec = Math.min(dur, startSec + 0.6);
+      const newClip: TimelineClip = {
+        ...createEmptyClip(startSec, endSec - startSec),
+        label: PARAM_META[key].short,
+        params: { [key]: curVal },
+      };
+      handleInsertPresetClips([newClip]);
+    },
+    [handleInsertPresetClips, selectedClipId, sidebarParams, updateTimelineProject]
+  );
+
+  const animatedParamKeys = useMemo(
+    () => (workspaceTab === 'timeline' ? getActiveParamKeysAtTime(timelineProject, timelineTime) : undefined),
+    [workspaceTab, timelineProject, timelineTime]
+  );
 
   const handleDeleteMacro = useCallback((id: string) => {
     const next = macros.filter((m) => m.id !== id);
@@ -2323,6 +2413,8 @@ export default function App() {
               showRigPins={showRigPins}
               placingRigPin={placingRigPin}
               selectedPinId={selectedPinId}
+              showSafeFrame={showSafeFrame}
+              onToggleSafeFrame={() => setShowSafeFrame((v) => !v)}
               macros={macros}
               onChangeSnap={setSnapSec}
               onToggleAutoCreateClip={() => setAutoCreateClip((v) => !v)}
@@ -2408,6 +2500,8 @@ onUpdatePartTint={handleUpdatePartTint}
                   showRigPins={showRigPins}
                   placingRigPin={placingRigPin}
                   selectedPinId={selectedPinId}
+                  showSafeFrame={showSafeFrame}
+                  onToggleSafeFrame={() => setShowSafeFrame((v) => !v)}
                   macros={macros}
                   onChangeSnap={setSnapSec}
                   onToggleAutoCreateClip={() => setAutoCreateClip((v) => !v)}
@@ -2458,6 +2552,8 @@ onUpdatePartTint={handleUpdatePartTint}
                   enableDragToTimeline
                   showCameraSection
                   onToggleBindParam={handleToggleBindParam}
+                  animatedParamKeys={animatedParamKeys}
+                  onQuickKeyParam={workspaceTab === 'timeline' ? handleQuickKeyParam : undefined}
                 />
               </div>
 
@@ -2484,6 +2580,10 @@ onUpdatePartTint={handleUpdatePartTint}
                   pngExportProgress={pngExportProgress}
                   exportFraming={exportFraming}
                   selectedClipId={selectedClipId}
+                  selectedTrackId={selectedTrackId}
+                  onSelectTrack={setSelectedTrackId}
+                  onDropPresetAt={handleDropPresetAt}
+                  onDropMacroAt={handleDropMacroAt}
                   currentParams={sidebarParams}
                   snapSec={snapSec}
                   canUndo={undoRedoState.canUndo}
@@ -2561,6 +2661,8 @@ onUpdatePartTint={handleUpdatePartTint}
               onSelectRigPin={setSelectedPinId}
               onPlaceRigPin={handlePlaceRigPin}
               onUpdateRigPin={handleUpdateRigPin}
+              showSafeFrame={workspaceTab === 'timeline' && showSafeFrame}
+              exportFraming={exportFraming}
             />
 
             {/* Floating Live Recording Control Bar (pure UI overlay, never baked into exported video) */}
@@ -2798,6 +2900,10 @@ onUpdatePartTint={handleUpdatePartTint}
                 pngExportProgress={pngExportProgress}
                 exportFraming={exportFraming}
                 selectedClipId={selectedClipId}
+                  selectedTrackId={selectedTrackId}
+                  onSelectTrack={setSelectedTrackId}
+                  onDropPresetAt={handleDropPresetAt}
+                  onDropMacroAt={handleDropMacroAt}
                 currentParams={sidebarParams}
                 snapSec={snapSec}
                 canUndo={undoRedoState.canUndo}
@@ -3053,10 +3159,17 @@ onUpdatePartTint={handleUpdatePartTint}
             </div>
             <ParamSidebar
               className="w-full flex-1 min-h-0 bg-[#FAF8F4] flex flex-col"
-              params={params}
+              params={sidebarParams}
               liveParams={liveParams}
               onParamChange={handleParamChange}
               onResetParams={handleResetParams}
+              activeClipBadge={activeClipBadge}
+              preferManualReadout={workspaceTab === 'timeline'}
+              enableDragToTimeline={workspaceTab === 'timeline'}
+              showCameraSection={workspaceTab === 'timeline'}
+              onToggleBindParam={workspaceTab === 'timeline' ? handleToggleBindParam : undefined}
+              animatedParamKeys={animatedParamKeys}
+              onQuickKeyParam={workspaceTab === 'timeline' ? handleQuickKeyParam : undefined}
               onClose={() => setMobileSheet('none')}
             />
           </div>

@@ -70,6 +70,8 @@ interface Live2DStageProps {
   onSelectRigPin?: (pinId: string | null) => void;
   onPlaceRigPin?: (x: number, y: number, hitPart?: { id: string; name: string } | null) => void;
   onUpdateRigPin?: (pinId: string, patch: Partial<CustomRigPin>) => void;
+  showSafeFrame?: boolean;
+  exportFraming?: RecordingFramingMode;
 }
 
 declare global {
@@ -125,6 +127,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     onSelectRigPin,
     onPlaceRigPin,
     onUpdateRigPin,
+    showSafeFrame = false,
+    exportFraming = 'full-stage',
   },
   ref
 ) {
@@ -866,6 +870,25 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       )}
 
       <canvas ref={canvasRef} className="relative z-10 w-full h-full block cursor-grab active:cursor-grabbing touch-none" />
+
+      {/* Optional Export Safe-Frame Guide Overlay (hidden while recording) */}
+      {showSafeFrame && !isRecording && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+          <div
+            className={`relative border-2 border-dashed ${
+              exportFraming === 'full-stage'
+                ? 'w-[96%] h-[96%] border-[#254EDB]/60'
+                : exportFraming === 'timeline-union'
+                  ? 'w-[82%] h-[92%] border-[#0D9488]/65'
+                  : 'w-[72%] h-[88%] border-[#E85D2A]/65'
+            } rounded-md`}
+          >
+            <span className="absolute top-1.5 left-2 rounded bg-[#1A1917]/75 px-1.5 py-0.5 text-[9.5px] font-mono-num text-white">
+              SAFE FRAME · {exportFraming === 'full-stage' ? 'FULL STAGE' : exportFraming === 'timeline-union' ? 'GỘP TIMELINE' : 'CẮT GỌN'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {webglError && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#f4f1ea]/85 backdrop-blur-sm p-6">
