@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   RotateCcw,
   Sliders,
@@ -21,8 +21,20 @@ import {
   Crosshair,
   Bookmark,
   Wrench,
+  Layers,
+  Eye,
+  EyeOff,
+  Trash2,
+  Upload,
 } from 'lucide-react';
-import type { RigParams } from '../types/rig';
+import {
+  DEFAULT_POST_FX,
+  type OnionSkinConfig,
+  type PostFxSettings,
+  type ReferenceBgConfig,
+  type RigParams,
+  type SteppedTimingMode,
+} from '../types/rig';
 import { useI18n } from '../i18n/I18nContext';
 import { DEFAULT_RIG_PARAMS } from '../engine/presets';
 import { PARAM_META } from '../engine/timelineEngine';
@@ -59,6 +71,14 @@ interface ParamSidebarProps {
   onPastePose?: () => void;
   smartLinks?: SmartLinkRule[];
   onChangeSmartLinks?: (next: SmartLinkRule[]) => void;
+  postFx?: PostFxSettings;
+  onChangePostFx?: (next: PostFxSettings) => void;
+  onionSkin?: OnionSkinConfig;
+  onChangeOnionSkin?: (next: OnionSkinConfig) => void;
+  referenceBg?: ReferenceBgConfig | null;
+  onLoadReferenceBg?: (file: File) => void;
+  onChangeReferenceBg?: (patch: Partial<ReferenceBgConfig>) => void;
+  onClearReferenceBg?: () => void;
 }
 
 type SidebarMode = 'params' | 'tools';
@@ -326,7 +346,38 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
   onPastePose,
   smartLinks,
   onChangeSmartLinks,
+  postFx,
+  onChangePostFx,
+  onionSkin,
+  onChangeOnionSkin,
+  referenceBg,
+  onLoadReferenceBg,
+  onChangeReferenceBg,
+  onClearReferenceBg,
 }) => {
+  const refBgInputRef = useRef<HTMLInputElement>(null);
+  const activeFx = postFx ?? DEFAULT_POST_FX;
+  const activeFxCount =
+    (activeFx.castShadow ? 1 : 0) +
+    (activeFx.rimLight > 0.01 ? 1 : 0) +
+    (activeFx.lineBoil > 0.01 ? 1 : 0) +
+    (activeFx.chromatic > 0.01 ? 1 : 0) +
+    (activeFx.impactFrame > 0.01 ? 1 : 0) +
+    (activeFx.bloom > 0.01 ? 1 : 0);
+  const isFxDefault =
+    !activeFx.castShadow &&
+    activeFx.steppedTiming === 'smooth' &&
+    activeFx.rimLight <= 0.005 &&
+    activeFx.lineBoil <= 0.005 &&
+    activeFx.chromatic <= 0.005 &&
+    activeFx.impactFrame <= 0.005 &&
+    activeFx.bloom <= 0.005;
+  const postFxBadgeText =
+    activeFx.steppedTiming !== 'smooth'
+      ? activeFx.steppedTiming
+      : activeFxCount > 0
+        ? `${activeFxCount} FX`
+        : null;
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('params');
   const [tab, setTab] = useState<InspectorTab>('all');
   const [sections, setSections] = useState<Record<string, boolean>>(loadSections);
@@ -782,6 +833,352 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
                 </div>
               </SectionCard>
             )}
+
+            {onChangePostFx && (
+              <SectionCard
+                id="postFx"
+                title="Anime Post-FX & Timing"
+                colorClass="text-[#7C3AED]"
+                icon={<Sparkles className="w-3 h-3" />}
+                rightBadge={
+                  postFxBadgeText ? (
+                    <span className="font-mono-num text-[9.5px] font-semibold px-1.5 py-0.5 rounded bg-[#F5F3FF] text-[#6D28D9]">
+                      {postFxBadgeText}
+                    </span>
+                  ) : undefined
+                }
+                open={Boolean(sections.postFx)}
+                onToggle={() => toggleSec('postFx')}
+              >
+                <div className="space-y-2.5 pt-1 text-[10.5px]">
+                  <div>
+                    <div className="text-[10px] font-medium text-[#7A746B] mb-1">
+                      Nhịp Anime (Stepped Timing)
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'smooth', label: '60fps' },
+                          { id: '2s', label: '2s (12fps)' },
+                          { id: '3s', label: '3s (8fps)' },
+                        ] as Array<{ id: SteppedTimingMode; label: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChangePostFx({ ...activeFx, steppedTiming: opt.id })}
+                          className={`px-1.5 py-1 rounded text-[10px] font-mono-num font-semibold cursor-pointer transition-colors ${
+                            activeFx.steppedTiming === opt.id
+                              ? 'bg-[#7C3AED] text-white'
+                              : 'bg-[#F5F2EB] text-[#4C4843] hover:bg-[#EAE5DC]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-[#EAE5DC] bg-[#FAF8F4] px-2 py-1.5 space-y-1.5">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                      <span className="text-[10.5px] font-medium text-[#1A1917]">
+                        Bóng tóc mái (Cast Shadow)
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={activeFx.castShadow}
+                        onChange={(e) =>
+                          onChangePostFx({ ...activeFx, castShadow: e.target.checked })
+                        }
+                        className="accent-[#7C3AED] cursor-pointer"
+                      />
+                    </label>
+                    {activeFx.castShadow && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[9.5px] text-[#7A746B] w-14 shrink-0">Đậm bóng</span>
+                        <input
+                          type="range"
+                          min={0.05}
+                          max={0.45}
+                          step={0.01}
+                          value={activeFx.castShadowOpacity}
+                          onChange={(e) =>
+                            onChangePostFx({
+                              ...activeFx,
+                              castShadowOpacity: parseFloat(e.target.value),
+                            })
+                          }
+                          className="flex-1 accent-[#7C3AED] cursor-pointer"
+                        />
+                        <span className="font-mono-num text-[9.5px] text-[#4C4843] w-8 text-right">
+                          {activeFx.castShadowOpacity.toFixed(2)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div>
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="text-[#4C4843] font-medium">Rim Light</span>
+                        <span className="font-mono-num text-[#7A746B]">
+                          {activeFx.rimLight.toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={activeFx.rimLight}
+                        onChange={(e) =>
+                          onChangePostFx({ ...activeFx, rimLight: parseFloat(e.target.value) })
+                        }
+                        className="w-full accent-[#7C3AED] cursor-pointer"
+                      />
+                      {activeFx.rimLight > 0 && (
+                        <div className="flex items-center gap-2 mt-1 pl-1">
+                          <span className="text-[9.5px] text-[#7A746B] shrink-0">Góc</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={360}
+                            step={5}
+                            value={activeFx.rimAngleDeg}
+                            onChange={(e) =>
+                              onChangePostFx({
+                                ...activeFx,
+                                rimAngleDeg: parseFloat(e.target.value),
+                              })
+                            }
+                            className="flex-1 accent-[#7C3AED] cursor-pointer"
+                          />
+                          <span className="font-mono-num text-[9.5px] text-[#4C4843] w-8 text-right">
+                            {Math.round(activeFx.rimAngleDeg)}°
+                          </span>
+                          <input
+                            type="color"
+                            value={activeFx.rimColor}
+                            onChange={(e) =>
+                              onChangePostFx({ ...activeFx, rimColor: e.target.value })
+                            }
+                            title="Màu Rim Light"
+                            className="w-5 h-5 rounded border border-[#DFD9CE] bg-white p-0 cursor-pointer shrink-0"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {(
+                      [
+                        { key: 'lineBoil', label: 'Line Boil (6-8Hz)' },
+                        { key: 'chromatic', label: 'Chromatic' },
+                        { key: 'impactFrame', label: 'Impact Frame' },
+                        { key: 'bloom', label: 'Bloom' },
+                      ] as const
+                    ).map((item) => (
+                      <div key={item.key}>
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-[#4C4843] font-medium">{item.label}</span>
+                          <span className="font-mono-num text-[#7A746B]">
+                            {activeFx[item.key].toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={activeFx[item.key]}
+                          onChange={(e) =>
+                            onChangePostFx({
+                              ...activeFx,
+                              [item.key]: parseFloat(e.target.value),
+                            })
+                          }
+                          className="w-full accent-[#7C3AED] cursor-pointer"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {!isFxDefault && (
+                    <button
+                      type="button"
+                      onClick={() => onChangePostFx({ ...DEFAULT_POST_FX })}
+                      className="w-full inline-flex items-center justify-center gap-1 rounded-md border border-[#DFD9CE] bg-[#FAF8F4] hover:bg-[#F1EDE5] px-2 py-1 text-[10px] font-semibold text-[#5C5750] cursor-pointer transition-colors"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset FX</span>
+                    </button>
+                  )}
+                </div>
+              </SectionCard>
+            )}
+
+            {(onChangeOnionSkin || onLoadReferenceBg) && (
+              <SectionCard
+                id="stageGuides"
+                title="Giấy can & Nền mẫu"
+                colorClass="text-[#0D9488]"
+                icon={<Layers className="w-3 h-3" />}
+                open={Boolean(sections.stageGuides)}
+                onToggle={() => toggleSec('stageGuides')}
+              >
+                <div className="space-y-2.5 pt-1 text-[10.5px]">
+                  {onionSkin && onChangeOnionSkin && (
+                    <div className="rounded-lg border border-[#EAE5DC] bg-[#FAF8F4] px-2 py-1.5 space-y-1.5">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                        <span className="font-medium text-[#1A1917]">Onion Skinning (Timeline)</span>
+                        <input
+                          type="checkbox"
+                          checked={onionSkin.enabled}
+                          onChange={(e) =>
+                            onChangeOnionSkin({ ...onionSkin, enabled: e.target.checked })
+                          }
+                          className="accent-[#0D9488] cursor-pointer"
+                        />
+                      </label>
+                      {onionSkin.enabled && (
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[9.5px] text-[#7A746B] w-14 shrink-0">Bước (s)</span>
+                            <input
+                              type="range"
+                              min={0.08}
+                              max={0.35}
+                              step={0.01}
+                              value={onionSkin.stepSec}
+                              onChange={(e) =>
+                                onChangeOnionSkin({
+                                  ...onionSkin,
+                                  stepSec: parseFloat(e.target.value),
+                                })
+                              }
+                              className="flex-1 accent-[#0D9488] cursor-pointer"
+                            />
+                            <span className="font-mono-num text-[9.5px] text-[#4C4843] w-9 text-right">
+                              {onionSkin.stepSec.toFixed(2)}s
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[9.5px] text-[#7A746B] w-14 shrink-0">Độ mờ</span>
+                            <input
+                              type="range"
+                              min={0.1}
+                              max={0.5}
+                              step={0.02}
+                              value={onionSkin.opacity}
+                              onChange={(e) =>
+                                onChangeOnionSkin({
+                                  ...onionSkin,
+                                  opacity: parseFloat(e.target.value),
+                                })
+                              }
+                              className="flex-1 accent-[#0D9488] cursor-pointer"
+                            />
+                            <span className="font-mono-num text-[9.5px] text-[#4C4843] w-9 text-right">
+                              {Math.round(onionSkin.opacity * 100)}%
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {onLoadReferenceBg && (
+                    <div className="rounded-lg border border-[#EAE5DC] bg-[#FAF8F4] px-2 py-1.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-[#1A1917]">Reference BG tĩnh</span>
+                        <span className="text-[9px] text-[#8C867C]">Tự ẩn khi xuất Alpha/Video</span>
+                      </div>
+                      <input
+                        ref={refBgInputRef}
+                        type="file"
+                        accept="image/*,video/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) onLoadReferenceBg(file);
+                          e.target.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => refBgInputRef.current?.click()}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[#0D9488]/35 bg-white hover:bg-[#F0FDFA] px-2 py-1 text-[10.5px] font-semibold text-[#0F766E] cursor-pointer transition-colors"
+                      >
+                        <Upload className="w-3 h-3" />
+                        <span>Nạp ảnh / video mẫu</span>
+                      </button>
+
+                      {referenceBg && (
+                        <div className="space-y-1 pt-0.5">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span
+                              className="truncate text-[10px] font-medium text-[#1A1917]"
+                              title={referenceBg.name || referenceBg.url}
+                            >
+                              {referenceBg.name ||
+                                (referenceBg.kind === 'video' ? 'Video mẫu' : 'Ảnh mẫu')}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {onChangeReferenceBg && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onChangeReferenceBg({ visible: !referenceBg.visible })
+                                  }
+                                  title={referenceBg.visible ? 'Ẩn nền mẫu' : 'Hiện nền mẫu'}
+                                  className="p-1 rounded border border-[#DFD9CE] bg-white hover:bg-[#F1EDE5] text-[#4C4843] cursor-pointer"
+                                >
+                                  {referenceBg.visible ? (
+                                    <Eye className="w-3 h-3" />
+                                  ) : (
+                                    <EyeOff className="w-3 h-3 text-[#9E978D]" />
+                                  )}
+                                </button>
+                              )}
+                              {onClearReferenceBg && (
+                                <button
+                                  type="button"
+                                  onClick={onClearReferenceBg}
+                                  title="Xóa nền mẫu"
+                                  className="p-1 rounded border border-[#DFD9CE] bg-white hover:bg-[#FEF2F2] text-[#B91C1C] cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {onChangeReferenceBg && (
+                            <div className="flex items-center gap-2">
+                              <span className="text-[9.5px] text-[#7A746B] w-14 shrink-0">
+                                Độ mờ
+                              </span>
+                              <input
+                                type="range"
+                                min={0.1}
+                                max={1}
+                                step={0.02}
+                                value={referenceBg.opacity}
+                                onChange={(e) =>
+                                  onChangeReferenceBg({ opacity: parseFloat(e.target.value) })
+                                }
+                                className="flex-1 accent-[#0D9488] cursor-pointer"
+                              />
+                              <span className="font-mono-num text-[9.5px] text-[#4C4843] w-9 text-right">
+                                {Math.round(referenceBg.opacity * 100)}%
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </SectionCard>
+            )}
           </>
         )}
         {sidebarMode === 'params' && showFace && (
@@ -1222,6 +1619,70 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
               step={0.02}
               warm
               onChange={(v) => onParamChange('camShake', v)}
+            />
+          </SectionCard>
+        )}
+
+        {sidebarMode === 'params' && showCameraSection && (
+          <SectionCard
+            id="postFxTrack"
+            title="Post-FX Track"
+            colorClass="text-[#7C3AED]"
+            icon={<Sparkles className="w-3 h-3" />}
+            open={forceOpenAll || Boolean(sections.postFxTrack)}
+            onToggle={() => toggleSec('postFxTrack')}
+          >
+            <FaderRow
+              {...rowExtra('fxRimLight')}
+              label="Rim Light"
+              paramCode="RimLight"
+              value={params.fxRimLight ?? 0}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(v) => onParamChange('fxRimLight', v)}
+            />
+            <FaderRow
+              {...rowExtra('fxLineBoil')}
+              label="Line Boil"
+              paramCode="LineBoil"
+              value={params.fxLineBoil ?? 0}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(v) => onParamChange('fxLineBoil', v)}
+            />
+            <FaderRow
+              {...rowExtra('fxChromatic')}
+              label="Chromatic"
+              paramCode="ChromaFX"
+              value={params.fxChromatic ?? 0}
+              min={0}
+              max={1}
+              step={0.02}
+              warm
+              onChange={(v) => onParamChange('fxChromatic', v)}
+            />
+            <FaderRow
+              {...rowExtra('fxImpact')}
+              label="Impact Frame"
+              paramCode="ImpactFX"
+              value={params.fxImpact ?? 0}
+              min={0}
+              max={1}
+              step={0.02}
+              warm
+              onChange={(v) => onParamChange('fxImpact', v)}
+            />
+            <FaderRow
+              {...rowExtra('fxBloom')}
+              label="Bloom"
+              paramCode="BloomFX"
+              value={params.fxBloom ?? 0}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(v) => onParamChange('fxBloom', v)}
             />
           </SectionCard>
         )}

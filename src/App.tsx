@@ -30,20 +30,26 @@ import {
   FolderOpen,
   Folder,
 } from 'lucide-react';
-import type {
-  AvatarLandmarks,
-  AvatarModel,
-  CustomRigPin,
-  ExpressionId,
-  HistoryRecordMeta,
-  MotionId,
-  PartRole,
-  RigParams,
-  RigPart,
-  StageBackground,
-  UploadDraftRecord,
-  ViewerSettings,
+import {
+  DEFAULT_POST_FX,
+  type AvatarLandmarks,
+  type AvatarModel,
+  type CustomRigPin,
+  type ExpressionId,
+  type HistoryRecordMeta,
+  type MotionId,
+  type OnionSkinConfig,
+  type PartRole,
+  type PostFxSettings,
+  type ReferenceBgConfig,
+  type RigParams,
+  type RigPart,
+  type StageBackground,
+  type UploadDraftRecord,
+  type ViewerSettings,
 } from './types/rig';
+import { createInitialPhysicsState } from './engine/physics';
+import type { OnionSkinGhostPass } from './engine/live2dRenderer';
 import {
   DEFAULT_RIG_PARAMS,
   EXPRESSION_PRESETS,
@@ -70,6 +76,7 @@ import { TimelineSidebar } from './components/TimelineSidebar';
 import {
   type SavedTimelineMacro,
   type TimelineClip,
+  type TimelineProject,
   PARAM_META,
   createBlinkClip,
   createDefaultTimeline,
@@ -95,9 +102,15 @@ import {
 import {
   type LoadedAudioTrack,
   TimelineAudioPlayer,
+  buildMultiBandReactiveTracks,
   decodeAudioFile,
   detectAudioPeaks,
 } from './engine/audioTimeline';
+import {
+  PuppetRecorderSession,
+  createPuppetTrack,
+  type PuppetPrecision,
+} from './utils/puppetRecorder';
 import {
   type ApiProviderMode,
   checkApiHealth,
@@ -218,7 +231,36 @@ export default function App() {
     showMesh: false,
     editLandmarks: false,
     background: 'paper',
+    postFx: { ...DEFAULT_POST_FX },
   });
+  const [onionSkin, setOnionSkin] = useState<OnionSkinConfig>({
+    enabled: false,
+    stepSec: 0.15,
+    opacity: 0.26,
+  });
+  const onionSkinRef = useRef<OnionSkinConfig>(onionSkin);
+  onionSkinRef.current = onionSkin;
+  const onionSkinGhostsRef = useRef<OnionSkinGhostPass[] | null>(null);
+  const onionPrevParamsRef = useRef<RigParams>({ ...DEFAULT_RIG_PARAMS });
+  const onionNextParamsRef = useRef<RigParams>({ ...DEFAULT_RIG_PARAMS });
+  const onionNeutralPhysRef = useRef(createInitialPhysicsState());
+
+  const [referenceBg, setReferenceBg] = useState<ReferenceBgConfig | null>(null);
+  const referenceBgUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    return () => {
+      if (referenceBgUrlRef.current) {
+        URL.revokeObjectURL(referenceBgUrlRef.current);
+        referenceBgUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const [isPuppetRecording, setIsPuppetRecording] = useState(false);
+  const isPuppetRecordingRef = useRef(false);
+  isPuppetRecordingRef.current = isPuppetRecording;
+  const [puppetPrecision, setPuppetPrecision] = useState<PuppetPrecision>('balanced');
+  const puppetSessionRef = useRef<PuppetRecorderSession>(new PuppetRecorderSession());
   const [idleActCombo, setIdleActCombo] = useState<{ expr: ExpressionId; motion: MotionId } | null>(
     null
   );
@@ -1043,6 +1085,47 @@ export default function App() {
     }
   }, [model.name, showToast, t]);
 
+  const refreshOnionSkinGhosts = useCallback(
+    (proj: TimelineProject, tSec: number, base: RigParams) => {
+      const cfg = onionSkinRef.current;
+      if (!cfg.enabled) {
+        onionSkinGhostsRef.current = null;
+        return;
+      }
+      const step = Math.max(0.05, Math.min(0.5, cfg.stepSec));
+      const passes: OnionSkinGhostPass[] = [];
+      const neutralCam = { panX: 0, panY: 0.015, zoom: 1.0 };
+      const prevT = tSec - step;
+      if (prevT >= 0) {
+        evaluateTimeline(proj, prevT, base, onionPrevParamsRef.current);
+        passes.push({
+          params: onionPrevParamsRef.current,
+          physics: onionNeutralPhysRef.current,
+          camera: neutralCam,
+          tint: [0.24, 0.65, 1.0],
+          opacity: cfg.opacity,
+          visibilityOverrides: evaluateTimelineVisibility(proj, prevT),
+          customPins: evaluateTimelinePins(proj, prevT, modelRef.current.customPins),
+        });
+      }
+      const nextT = tSec + step;
+      if (nextT <= proj.durationSec) {
+        evaluateTimeline(proj, nextT, base, onionNextParamsRef.current);
+        passes.push({
+          params: onionNextParamsRef.current,
+          physics: onionNeutralPhysRef.current,
+          camera: neutralCam,
+          tint: [1.0, 0.36, 0.48],
+          opacity: cfg.opacity * 0.9,
+          visibilityOverrides: evaluateTimelineVisibility(proj, nextT),
+          customPins: evaluateTimelinePins(proj, nextT, modelRef.current.customPins),
+        });
+      }
+      onionSkinGhostsRef.current = passes.length > 0 ? passes : null;
+    },
+    []
+  );
+
   // 60fps zero-re-render Timeline playback loop (+ synced Web Audio!)
   useEffect(() => {
     if (workspaceTab !== 'timeline' || !timelinePlaying) {
@@ -1099,7 +1182,8 @@ export default function App() {
 
       timelineTimeRef.current = nextT;
       if (!timelineParamsRef.current) timelineParamsRef.current = { ...DEFAULT_RIG_PARAMS };
-      evaluateTimeline(proj, nextT, getTimelineBase(), timelineParamsRef.current);
+      const tlBase = getTimelineBase();
+      evaluateTimeline(proj, nextT, tlBase, timelineParamsRef.current);
       timelineVisibilityRef.current = evaluateTimelineVisibility(proj, nextT);
       timelinePinsRef.current = evaluateTimelinePins(
         proj,
@@ -1107,6 +1191,7 @@ export default function App() {
         modelRef.current.customPins,
         timelinePinsPoolRef.current
       );
+      refreshOnionSkinGhosts(proj, nextT, tlBase);
 
       const safeDur = Math.max(0.1, proj.durationSec);
       const ratio = nextT / safeDur;
@@ -1135,14 +1220,23 @@ export default function App() {
       audioPlayerRef.current.stop();
       setTimelineTime(timelineTimeRef.current);
     };
-  }, [workspaceTab, timelinePlaying, getTimelineBase, finishTimelineRecording]);
+  }, [workspaceTab, timelinePlaying, getTimelineBase, finishTimelineRecording, refreshOnionSkinGhosts]);
+
+  useEffect(() => {
+    if (workspaceTab !== 'timeline' || !onionSkin.enabled) {
+      onionSkinGhostsRef.current = null;
+      return;
+    }
+    refreshOnionSkinGhosts(timelineProjectRef.current, timelineTimeRef.current, getTimelineBase());
+  }, [workspaceTab, onionSkin, timelineProject, getTimelineBase, refreshOnionSkinGhosts]);
 
   const handleTimelineSeek = useCallback((tSec: number) => {
     const clamped = Math.max(0, Math.min(timelineProjectRef.current.durationSec, tSec));
     timelineTimeRef.current = clamped;
     setTimelineTime(clamped);
     if (!timelineParamsRef.current) timelineParamsRef.current = { ...DEFAULT_RIG_PARAMS };
-    evaluateTimeline(timelineProjectRef.current, clamped, getTimelineBase(), timelineParamsRef.current);
+    const tlBase = getTimelineBase();
+    evaluateTimeline(timelineProjectRef.current, clamped, tlBase, timelineParamsRef.current);
     timelineVisibilityRef.current = evaluateTimelineVisibility(timelineProjectRef.current, clamped);
     timelinePinsRef.current = evaluateTimelinePins(
       timelineProjectRef.current,
@@ -1150,6 +1244,7 @@ export default function App() {
       modelRef.current.customPins,
       timelinePinsPoolRef.current
     );
+    refreshOnionSkinGhosts(timelineProjectRef.current, clamped, tlBase);
     if (playheadBarRef.current) {
       playheadBarRef.current.style.left = `${(clamped / Math.max(0.1, timelineProjectRef.current.durationSec)) * 100}%`;
     }
@@ -1159,7 +1254,7 @@ export default function App() {
     if (timelinePlayingRef.current && !isTimelineRecordingRef.current && audioTrackRef.current) {
       audioPlayerRef.current.start(audioTrackRef.current.buffer, clamped, false);
     }
-  }, [getTimelineBase]);
+  }, [getTimelineBase, refreshOnionSkinGhosts]);
 
   const handleRecordTimeline = useCallback(async (mode: TimelineExportMode = 'video') => {
     if (isTimelineRecordingRef.current) {
@@ -1347,6 +1442,114 @@ export default function App() {
     });
     showToast(`Đã tự rải ${popClips.length} clip Pop! theo sóng âm`);
   }, [audioTrack, showToast, timelineProject.durationSec, updateTimelineProject]);
+
+  const handleMultiBandAudioReactive = useCallback(async () => {
+    if (!audioTrack) {
+      showToast('Hãy nạp file Audio trước khi chạy Audio-Reactive 3 dải tần.');
+      return;
+    }
+    try {
+      const { tracks, totalClips } = await buildMultiBandReactiveTracks(audioTrack.buffer, {
+        durationSec: timelineProjectRef.current.durationSec,
+        enableBass: true,
+        enableMid: true,
+        enableHigh: true,
+        intensity: 1.0,
+        bassTarget: 'both',
+      });
+      if (tracks.length === 0 || totalClips === 0) {
+        showToast('Không phát hiện nhịp rõ rệt trên 3 dải tần âm thanh.');
+        return;
+      }
+      const reactiveNames = new Set(['Audio: Bass Punch', 'Audio: Mid Accent', 'Audio: High Air']);
+      updateTimelineProject((prev) => ({
+        ...prev,
+        tracks: [...prev.tracks.filter((tr) => !reactiveNames.has(tr.name)), ...tracks],
+      }));
+      showToast(`Audio-Reactive 3 dải tần: đã tạo ${tracks.length} track (${totalClips} clip chỉnh sửa được)`);
+    } catch {
+      showToast('Không thể phân tích 3 dải tần từ file âm thanh này.');
+    }
+  }, [audioTrack, showToast, updateTimelineProject]);
+
+  const handlePuppetFrameSample = useCallback((sampled: RigParams) => {
+    if (!isPuppetRecordingRef.current) return;
+    puppetSessionRef.current.pushSample(timelineTimeRef.current, sampled);
+  }, []);
+
+  const handleTogglePuppetRecord = useCallback(() => {
+    if (isPuppetRecordingRef.current) {
+      isPuppetRecordingRef.current = false;
+      setIsPuppetRecording(false);
+      setTimelinePlaying(false);
+      const res = puppetSessionRef.current.finalize({
+        precision: puppetPrecision,
+        durationSec: timelineProjectRef.current.durationSec,
+        baseParams: getTimelineBase(),
+      });
+      if (res.clips.length === 0) {
+        showToast('Chưa ghi nhận chuyển động chuột / XY Pad nào trong lượt thu.');
+        return;
+      }
+      const existingPuppetCount = timelineProjectRef.current.tracks.filter((tr) =>
+        tr.name.startsWith('Puppet')
+      ).length;
+      const newTrack = createPuppetTrack(res.clips, existingPuppetCount + 1);
+      updateTimelineProject((prev) => ({
+        ...prev,
+        tracks: [...prev.tracks, newTrack],
+      }));
+      setSelectedTrackId(newTrack.id);
+      showToast(
+        `Puppet Overdub: nén ${res.rawSampleCount} mẫu → ${res.clips.length} clip ramp (${res.activeKeys.length} kênh)`
+      );
+      return;
+    }
+
+    const startT = timelineTimeRef.current >= timelineProjectRef.current.durationSec - 0.05 ? 0 : timelineTimeRef.current;
+    if (startT === 0) handleTimelineSeek(0);
+    puppetSessionRef.current.start(timelineParamsRef.current ?? getTimelineBase(), startT);
+    isPuppetRecordingRef.current = true;
+    setIsPuppetRecording(true);
+    setTimelinePlaying(true);
+    showToast('Đang thu Puppet Overdub — kéo chuột trên Stage hoặc XY Pad rồi bấm Dừng để nén RDP!');
+  }, [getTimelineBase, handleTimelineSeek, puppetPrecision, showToast, updateTimelineProject]);
+
+  const handleChangePostFx = useCallback((next: PostFxSettings) => {
+    setSettings((s) => ({ ...s, postFx: next }));
+  }, []);
+
+  const handleLoadReferenceBg = useCallback(
+    (file: File) => {
+      if (referenceBgUrlRef.current) {
+        URL.revokeObjectURL(referenceBgUrlRef.current);
+      }
+      const url = URL.createObjectURL(file);
+      referenceBgUrlRef.current = url;
+      const kind: 'image' | 'video' = file.type.startsWith('video/') ? 'video' : 'image';
+      setReferenceBg({
+        url,
+        kind,
+        opacity: 0.45,
+        visible: true,
+        name: file.name,
+      });
+      showToast(`Đã lót nền tham chiếu "${file.name}" (tự ẩn khi xuất Alpha/Video)`);
+    },
+    [showToast]
+  );
+
+  const handleChangeReferenceBg = useCallback((patch: Partial<ReferenceBgConfig>) => {
+    setReferenceBg((prev) => (prev ? { ...prev, ...patch } : prev));
+  }, []);
+
+  const handleClearReferenceBg = useCallback(() => {
+    if (referenceBgUrlRef.current) {
+      URL.revokeObjectURL(referenceBgUrlRef.current);
+      referenceBgUrlRef.current = null;
+    }
+    setReferenceBg(null);
+  }, []);
 
   const handleExportProjectZip = useCallback(async () => {
     if (isExportingProject) return;
@@ -2937,6 +3140,14 @@ onUpdatePartTint={handleUpdatePartTint}
                   onPastePose={handlePastePose}
                   smartLinks={smartLinks}
                   onChangeSmartLinks={handleChangeSmartLinks}
+                  postFx={settings.postFx}
+                  onChangePostFx={handleChangePostFx}
+                  onionSkin={onionSkin}
+                  onChangeOnionSkin={setOnionSkin}
+                  referenceBg={referenceBg}
+                  onLoadReferenceBg={handleLoadReferenceBg}
+                  onChangeReferenceBg={handleChangeReferenceBg}
+                  onClearReferenceBg={handleClearReferenceBg}
                 />
               </div>
 
@@ -3005,6 +3216,11 @@ onUpdatePartTint={handleUpdatePartTint}
                   onToggleSeamlessLoopExport={() => setSeamlessLoopExport((v) => !v)}
                   onCopyTimeline={handleCopyTimeline}
                   onPasteTimeline={handlePasteTimeline}
+                  isPuppetRecording={isPuppetRecording}
+                  puppetPrecision={puppetPrecision}
+                  onChangePuppetPrecision={setPuppetPrecision}
+                  onTogglePuppetRecord={handleTogglePuppetRecord}
+                  onMultiBandAudioReactive={handleMultiBandAudioReactive}
                 />
               </div>
             </div>
@@ -3057,6 +3273,10 @@ onUpdatePartTint={handleUpdatePartTint}
               onUpdateRigPin={handleUpdateRigPin}
               showSafeFrame={workspaceTab === 'timeline' && showSafeFrame}
               exportFraming={exportFraming}
+              referenceBg={referenceBg}
+              onionSkinGhostsRef={onionSkinGhostsRef}
+              isPuppetRecording={isPuppetRecording}
+              onPuppetFrameSample={handlePuppetFrameSample}
             />
 
             {/* Floating Live Recording Control Bar (pure UI overlay, never baked into exported video) */}
@@ -3336,6 +3556,11 @@ onUpdatePartTint={handleUpdatePartTint}
                 onToggleSeamlessLoopExport={() => setSeamlessLoopExport((v) => !v)}
                 onCopyTimeline={handleCopyTimeline}
                 onPasteTimeline={handlePasteTimeline}
+                isPuppetRecording={isPuppetRecording}
+                puppetPrecision={puppetPrecision}
+                onChangePuppetPrecision={setPuppetPrecision}
+                onTogglePuppetRecord={handleTogglePuppetRecord}
+                onMultiBandAudioReactive={handleMultiBandAudioReactive}
               />
             </div>
           )}
@@ -3495,6 +3720,14 @@ onUpdatePartTint={handleUpdatePartTint}
             onPastePose={handlePastePose}
             smartLinks={smartLinks}
             onChangeSmartLinks={handleChangeSmartLinks}
+            postFx={settings.postFx}
+            onChangePostFx={handleChangePostFx}
+            onionSkin={onionSkin}
+            onChangeOnionSkin={setOnionSkin}
+            referenceBg={referenceBg}
+            onLoadReferenceBg={handleLoadReferenceBg}
+            onChangeReferenceBg={handleChangeReferenceBg}
+            onClearReferenceBg={handleClearReferenceBg}
           />
         )}
       </div>
@@ -3606,6 +3839,14 @@ onUpdatePartTint={handleUpdatePartTint}
               onPastePose={handlePastePose}
               smartLinks={smartLinks}
               onChangeSmartLinks={handleChangeSmartLinks}
+              postFx={settings.postFx}
+              onChangePostFx={handleChangePostFx}
+              onionSkin={onionSkin}
+              onChangeOnionSkin={setOnionSkin}
+              referenceBg={referenceBg}
+              onLoadReferenceBg={handleLoadReferenceBg}
+              onChangeReferenceBg={handleChangeReferenceBg}
+              onClearReferenceBg={handleClearReferenceBg}
               onClose={() => setMobileSheet('none')}
             />
           </div>

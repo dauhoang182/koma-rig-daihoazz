@@ -63,6 +63,13 @@ export interface RigParams {
   camPanX?: number; // -0.4 .. 0.4
   camPanY?: number; // -0.4 .. 0.4
   camShake?: number; // 0 .. 1
+
+  // V3.0 Anime Post-FX Keyframable Channels (optional, default 0 for 100% V2 compat)
+  fxRimLight?: number; // 0 .. 1
+  fxLineBoil?: number; // 0 .. 1
+  fxChromatic?: number; // 0 .. 1
+  fxImpact?: number; // 0 .. 1
+  fxBloom?: number; // 0 .. 1
 }
 
 export interface CustomRigPin {
@@ -150,6 +157,47 @@ export interface AvatarModel {
 export type ExpressionId = 'normal' | 'tsun' | 'blush' | 'wink' | 'surprised' | 'sleepy';
 export type MotionId = 'nod' | 'tilt' | 'talk' | 'breeze' | 'bounce';
 export type StageBackground = 'paper' | 'grid' | 'chroma' | 'ink';
+export type SteppedTimingMode = 'smooth' | '2s' | '3s';
+
+export interface PostFxSettings {
+  castShadow: boolean; // 2D Alpha-Offset bangs cast shadow on head_base
+  castShadowOpacity: number; // 0.05 .. 0.45
+  rimLight: number; // 0 .. 1
+  rimAngleDeg: number; // 0 .. 360 light direction
+  rimColor: string; // hex color e.g. '#FFF3C4'
+  lineBoil: number; // 0 .. 1 (6-8 Hz quantized edge noise)
+  chromatic: number; // 0 .. 1 RGB split
+  impactFrame: number; // 0 .. 1 anime high-contrast impact frame
+  bloom: number; // 0 .. 1 selective bloom
+  steppedTiming: SteppedTimingMode; // 'smooth' | '2s' (12fps) | '3s' (8fps)
+}
+
+export const DEFAULT_POST_FX: PostFxSettings = {
+  castShadow: false,
+  castShadowOpacity: 0.22,
+  rimLight: 0,
+  rimAngleDeg: 35,
+  rimColor: '#FFF3C4',
+  lineBoil: 0,
+  chromatic: 0,
+  impactFrame: 0,
+  bloom: 0,
+  steppedTiming: 'smooth',
+};
+
+export interface ReferenceBgConfig {
+  url: string;
+  kind: 'image' | 'video';
+  opacity: number; // 0.1 .. 1
+  visible: boolean;
+  name?: string;
+}
+
+export interface OnionSkinConfig {
+  enabled: boolean;
+  stepSec: number; // default 0.15s
+  opacity: number; // default 0.26
+}
 
 export interface ViewerSettings {
   autoIdle: boolean;
@@ -161,6 +209,7 @@ export interface ViewerSettings {
   editLandmarks: boolean;
   ultraMesh?: boolean;
   background: StageBackground;
+  postFx?: PostFxSettings;
 }
 
 export interface PhysicsState {

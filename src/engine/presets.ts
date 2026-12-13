@@ -34,6 +34,11 @@ export const DEFAULT_RIG_PARAMS: RigParams = {
   camPanX: 0,
   camPanY: 0,
   camShake: 0,
+  fxRimLight: 0,
+  fxLineBoil: 0,
+  fxChromatic: 0,
+  fxImpact: 0,
+  fxBloom: 0,
 };
 
 export interface ExpressionPreset {

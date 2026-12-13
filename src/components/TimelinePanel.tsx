@@ -41,8 +41,11 @@ import {
   Film,
   Image,
   MoreHorizontal,
+  Radio,
+  Activity,
 } from 'lucide-react';
 import type { CustomRigPin, RigParams, RigPart } from '../types/rig';
+import type { PuppetPrecision } from '../utils/puppetRecorder';
 import {
   supportsDirectoryExport,
   type ExportResolutionPreset,
@@ -128,6 +131,11 @@ interface TimelinePanelProps {
   onAutoPopFromAudio: () => void;
   onChangeLayoutMode: (mode: TimelineLayoutMode) => void;
   onToggleExpand: () => void;
+  isPuppetRecording?: boolean;
+  puppetPrecision?: PuppetPrecision;
+  onChangePuppetPrecision?: (p: PuppetPrecision) => void;
+  onTogglePuppetRecord?: () => void;
+  onMultiBandAudioReactive?: () => void;
 }
 
 const CURVE_OPTIONS: Array<{ id: ClipCurve; label: string; hint: string }> = [
@@ -267,6 +275,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onAutoPopFromAudio,
   onChangeLayoutMode,
   onToggleExpand,
+  isPuppetRecording = false,
+  puppetPrecision = 'balanced',
+  onChangePuppetPrecision,
+  onTogglePuppetRecord,
+  onMultiBandAudioReactive,
 }) => {
   const tracksAreaRef = useRef<HTMLDivElement>(null);
   const lanesContainerRef = useRef<HTMLDivElement>(null);
@@ -1853,6 +1866,24 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             </button>
           </Tip>
 
+          {/* Live Puppet Record Toggle */}
+          {onTogglePuppetRecord && (
+            <Tip text="Thu múa chuột / XY Pad trực tiếp (Overdub + nén RDP thành clip ramp)">
+              <button
+                type="button"
+                onClick={onTogglePuppetRecord}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                  isPuppetRecording
+                    ? 'border-[#7C3AED] bg-[#7C3AED] text-white animate-pulse'
+                    : 'border-[#7C3AED]/35 bg-[#F5F3FF] hover:bg-[#EDE9FE] text-[#6D28D9]'
+                }`}
+              >
+                <Radio className="w-3 h-3" />
+                <span>{isPuppetRecording ? 'Dừng' : 'Puppet'}</span>
+              </button>
+            </Tip>
+          )}
+
           {/* Export / Record Split Button */}
           <div ref={exportBtnRef} className="relative">
             <div className="inline-flex rounded-md overflow-hidden border border-[#DC2626]/35">
@@ -2088,7 +2119,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   setClipVisPinOpen(false);
                   setMoreMenuOpen((v) => {
                     const next = !v;
-                    if (next) setMorePos(computePopoverPos(moreBtnRef.current, 240, 320));
+                    if (next) setMorePos(computePopoverPos(moreBtnRef.current, 248, 390));
                     return next;
                   });
                 }}
@@ -2192,6 +2223,57 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     </span>
                     {!audioTrack && <span className="text-[9px] text-[#8C867C]">Cần Audio</span>}
                   </button>
+
+                  {onMultiBandAudioReactive && (
+                    <button
+                      type="button"
+                      disabled={!audioTrack}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onMultiBandAudioReactive();
+                      }}
+                      className="w-full text-left px-2 py-1.5 rounded hover:bg-[#EEF2FD] flex items-center justify-between gap-2 text-[#254EDB] disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 font-medium">
+                        <Activity className="w-3 h-3 shrink-0" />
+                        <span>Audio-Reactive 3 dải tần</span>
+                      </span>
+                      {!audioTrack && <span className="text-[9px] text-[#8C867C]">Cần Audio</span>}
+                    </button>
+                  )}
+
+                  {onChangePuppetPrecision && (
+                    <div className="px-1.5 py-1.5 mt-1 border-t border-[#EAE5DC]">
+                      <div className="text-[10px] font-medium text-[#7A746B] mb-1">
+                        Nén Puppet (RDP)
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            { id: 'fine', label: 'Mịn' },
+                            { id: 'balanced', label: 'Vừa' },
+                            { id: 'compact', label: 'Gọn' },
+                          ] as Array<{ id: PuppetPrecision; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              onChangePuppetPrecision(opt.id);
+                              setMoreMenuOpen(false);
+                            }}
+                            className={`px-1.5 py-1 rounded text-[10px] font-medium cursor-pointer transition-colors ${
+                              puppetPrecision === opt.id
+                                ? 'bg-[#7C3AED] text-white'
+                                : 'bg-[#F5F2EB] text-[#4C4843] hover:bg-[#EAE5DC]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {(onCopyTimeline || onPasteTimeline) && (
                     <>

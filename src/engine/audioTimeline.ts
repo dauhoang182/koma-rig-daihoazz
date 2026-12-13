@@ -1,7 +1,9 @@
 /**
  * Local Web Audio API engine for Timeline Audio Track, Waveform extraction,
- * Auto-Pop Peak Detection, and MediaStream audio muxing into recorded video.
+ * Auto-Pop Peak Detection, Multi-Band Audio-Reactive Clips, and MediaStream audio muxing.
  */
+import type { RigParams } from '../types/rig';
+import { PARAM_META, type TimelineClip, type TimelineTrack, uid } from './timelineEngine';
 
 export interface LoadedAudioTrack {
   name: string;
@@ -186,4 +188,368 @@ export class TimelineAudioPlayer {
       this.dest = null;
     }
   }
+}
+
+// ============================================================================
+// Multi-Band Audio-Reactive -> Editable Clips (Bass / Mid / High)
+// ============================================================================
+
+export interface MultiBandReactiveOptions {
+  durationSec: number;
+  enableBass?: boolean;
+  enableMid?: boolean;
+  enableHigh?: boolean;
+  intensity?: number;
+  bassTarget?: 'body' | 'camera' | 'both';
+}
+
+export interface MultiBandPeaks {
+  bass: Array<{ timeSec: number; strength: number }>;
+  mid: Array<{ timeSec: number; strength: number }>;
+  high: Array<{ timeSec: number; strength: number }>;
+}
+
+type BandFilterKind = 'lowpass' | 'bandpass' | 'highpass';
+
+function clampNum(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function clampParamVal(key: keyof RigParams, val: number): number {
+  const meta = PARAM_META[key];
+  return Number(clampNum(val, meta.min, meta.max).toFixed(3));
+}
+
+function buildMonoMixdown(buffer: AudioBuffer, limitSamples: number): Float32Array {
+  const ch0 = buffer.getChannelData(0);
+  const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+  const mono = new Float32Array(limitSamples);
+  if (ch1) {
+    for (let i = 0; i < limitSamples; i++) {
+      mono[i] = (ch0[i] + ch1[i]) * 0.5;
+    }
+  } else {
+    mono.set(ch0.subarray(0, limitSamples));
+  }
+  return mono;
+}
+
+function filterBiquadFallback(
+  input: Float32Array,
+  sampleRate: number,
+  type: BandFilterKind,
+  freqHz: number,
+  qVal: number
+): Float32Array {
+  const w0 = (2 * Math.PI * clampNum(freqHz, 10, sampleRate * 0.45)) / sampleRate;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const alpha = sinW0 / (2 * Math.max(0.1, qVal));
+
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  const a0 = 1 + alpha;
+  const a1 = -2 * cosW0;
+  const a2 = 1 - alpha;
+
+  if (type === 'lowpass') {
+    b0 = (1 - cosW0) * 0.5;
+    b1 = 1 - cosW0;
+    b2 = (1 - cosW0) * 0.5;
+  } else if (type === 'highpass') {
+    b0 = (1 + cosW0) * 0.5;
+    b1 = -(1 + cosW0);
+    b2 = (1 + cosW0) * 0.5;
+  } else {
+    b0 = alpha;
+    b1 = 0;
+    b2 = -alpha;
+  }
+
+  const nb0 = b0 / a0;
+  const nb1 = b1 / a0;
+  const nb2 = b2 / a0;
+  const na1 = a1 / a0;
+  const na2 = a2 / a0;
+
+  const out = new Float32Array(input.length);
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+
+  for (let i = 0; i < input.length; i++) {
+    const x0 = input[i];
+    const y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+    out[i] = y0;
+    x2 = x1;
+    x1 = x0;
+    y2 = y1;
+    y1 = y0;
+  }
+  return out;
+}
+
+async function renderFilteredBand(
+  mono: Float32Array,
+  sampleRate: number,
+  type: BandFilterKind,
+  freqHz: number,
+  qVal: number
+): Promise<Float32Array> {
+  const OfflineCtx =
+    typeof OfflineAudioContext !== 'undefined'
+      ? OfflineAudioContext
+      : (globalThis as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })
+          .webkitOfflineAudioContext;
+
+  if (OfflineCtx) {
+    try {
+      const ctx = new OfflineCtx(1, mono.length, sampleRate);
+      const srcBuf = ctx.createBuffer(1, mono.length, sampleRate);
+      srcBuf.copyToChannel(mono as Float32Array<ArrayBuffer>, 0);
+
+      const src = ctx.createBufferSource();
+      src.buffer = srcBuf;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.value = freqHz;
+      filter.Q.value = qVal;
+
+      src.connect(filter);
+      filter.connect(ctx.destination);
+      src.start(0);
+
+      const rendered = await ctx.startRendering();
+      return rendered.getChannelData(0);
+    } catch {
+      // Fallback to pure-JS biquad if OfflineAudioContext fails in current environment
+    }
+  }
+
+  return filterBiquadFallback(mono, sampleRate, type, freqHz, qVal);
+}
+
+function detectBandPeaks(
+  samples: Float32Array,
+  sampleRate: number,
+  minGapSec: number,
+  stdFactor: number,
+  maxPeaks = 40
+): Array<{ timeSec: number; strength: number }> {
+  const winSamples = Math.max(128, Math.floor(sampleRate * 0.02));
+  const numWins = Math.floor(samples.length / winSamples);
+  if (numWins <= 2) return [];
+
+  const env = new Float32Array(numWins);
+  let sumAll = 0;
+  let maxRms = 0;
+
+  for (let i = 0; i < numWins; i++) {
+    let sqSum = 0;
+    const off = i * winSamples;
+    for (let j = 0; j < winSamples; j += 2) {
+      const s = samples[off + j];
+      sqSum += s * s;
+    }
+    const rms = Math.sqrt(sqSum / Math.ceil(winSamples / 2));
+    env[i] = rms;
+    sumAll += rms;
+    if (rms > maxRms) maxRms = rms;
+  }
+
+  if (maxRms <= 1e-6) return [];
+
+  const mean = sumAll / numWins;
+  let varSum = 0;
+  for (let i = 0; i < numWins; i++) {
+    const d = env[i] - mean;
+    varSum += d * d;
+  }
+  const std = Math.sqrt(varSum / numWins);
+  const threshold = Math.max(mean + stdFactor * std, maxRms * 0.24);
+  const denom = Math.max(1e-6, maxRms - threshold);
+
+  const peaks: Array<{ timeSec: number; strength: number }> = [];
+  let lastHitSec = -999;
+
+  for (let i = 1; i < numWins - 1; i++) {
+    const v = env[i];
+    if (v >= threshold && v >= env[i - 1] && v >= env[i + 1]) {
+      const sec = (i * winSamples) / sampleRate;
+      if (sec - lastHitSec >= minGapSec) {
+        const norm = clampNum((v - threshold) / denom, 0, 1);
+        const strength = Number((0.25 + 0.75 * norm).toFixed(3));
+        peaks.push({
+          timeSec: Number(sec.toFixed(2)),
+          strength,
+        });
+        lastHitSec = sec;
+      }
+    }
+  }
+
+  if (peaks.length <= maxPeaks) return peaks;
+
+  // Keep top strongest peaks sorted chronologically
+  return peaks
+    .slice()
+    .sort((a, b) => b.strength - a.strength)
+    .slice(0, maxPeaks)
+    .sort((a, b) => a.timeSec - b.timeSec);
+}
+
+/**
+ * Analyzes an AudioBuffer into Bass (<=120Hz), Mid (~850Hz bandpass), and High (>=6000Hz)
+ * transient peaks using Web Audio OfflineAudioContext + BiquadFilterNode.
+ */
+export async function analyzeMultiBandAudio(
+  buffer: AudioBuffer,
+  maxDurationSec?: number
+): Promise<MultiBandPeaks> {
+  const sr = buffer.sampleRate;
+  const limitSamples = maxDurationSec
+    ? Math.min(buffer.length, Math.max(0, Math.floor(maxDurationSec * sr)))
+    : buffer.length;
+
+  if (limitSamples < 256) {
+    return { bass: [], mid: [], high: [] };
+  }
+
+  const mono = buildMonoMixdown(buffer, limitSamples);
+  const [bassSamples, midSamples, highSamples] = await Promise.all([
+    renderFilteredBand(mono, sr, 'lowpass', 120, 0.707),
+    renderFilteredBand(mono, sr, 'bandpass', 850, 0.7),
+    renderFilteredBand(mono, sr, 'highpass', 6000, 0.707),
+  ]);
+
+  return {
+    bass: detectBandPeaks(bassSamples, sr, 0.22, 1.15, 40),
+    mid: detectBandPeaks(midSamples, sr, 0.26, 1.2, 40),
+    high: detectBandPeaks(highSamples, sr, 0.3, 1.3, 40),
+  };
+}
+
+/**
+ * Generates up to 3 editable TimelineTracks (Bass Punch, Mid Accent, High Air)
+ * driven by multi-band audio transient peaks.
+ */
+export async function buildMultiBandReactiveTracks(
+  buffer: AudioBuffer,
+  options: MultiBandReactiveOptions
+): Promise<{ tracks: TimelineTrack[]; totalClips: number }> {
+  const durationSec = Math.max(0.2, options.durationSec);
+  const enableBass = options.enableBass !== false;
+  const enableMid = options.enableMid !== false;
+  const enableHigh = options.enableHigh !== false;
+  const intensity = clampNum(options.intensity ?? 1.0, 0.3, 1.8);
+  const bassTarget = options.bassTarget ?? 'both';
+
+  const peaks = await analyzeMultiBandAudio(buffer, durationSec);
+  const tracks: TimelineTrack[] = [];
+  let totalClips = 0;
+
+  if (enableBass && peaks.bass.length > 0) {
+    const clips: TimelineClip[] = [];
+    for (let i = 0; i < peaks.bass.length; i++) {
+      const p = peaks.bass[i];
+      if (p.timeSec >= durationSec - 0.04) continue;
+      const amp = p.strength * intensity;
+      const params: Partial<RigParams> = {};
+      if (bassTarget === 'body' || bassTarget === 'both') {
+        params.bodyAngleY = clampParamVal('bodyAngleY', 5.2 * amp);
+      }
+      if (bassTarget === 'camera' || bassTarget === 'both') {
+        params.camZoom = clampParamVal('camZoom', 1 + 0.1 * amp);
+        params.camShake = clampParamVal('camShake', 0.42 * amp);
+      }
+      clips.push({
+        id: uid('clip'),
+        label: 'Bass',
+        color: '#DC2626',
+        startSec: Number(clampNum(p.timeSec, 0, durationSec - 0.04).toFixed(2)),
+        endSec: Number(clampNum(p.timeSec + 0.28, 0.04, durationSec).toFixed(2)),
+        curve: 'bounce',
+        peakPos: 0.25,
+        params,
+      });
+    }
+    if (clips.length > 0) {
+      tracks.push({
+        id: uid('trk'),
+        name: 'Audio: Bass Punch',
+        muted: false,
+        color: '#DC2626',
+        clips,
+      });
+      totalClips += clips.length;
+    }
+  }
+
+  if (enableMid && peaks.mid.length > 0) {
+    const clips: TimelineClip[] = [];
+    for (let i = 0; i < peaks.mid.length; i++) {
+      const p = peaks.mid[i];
+      if (p.timeSec >= durationSec - 0.04) continue;
+      const amp = p.strength * intensity;
+      clips.push({
+        id: uid('clip'),
+        label: 'Mid',
+        color: '#254EDB',
+        startSec: Number(clampNum(p.timeSec, 0, durationSec - 0.04).toFixed(2)),
+        endSec: Number(clampNum(p.timeSec + 0.3, 0.04, durationSec).toFixed(2)),
+        curve: 'peak',
+        peakPos: 0.25,
+        params: {
+          angleY: clampParamVal('angleY', 8.5 * amp),
+          browY: clampParamVal('browY', 0.42 * amp),
+        },
+      });
+    }
+    if (clips.length > 0) {
+      tracks.push({
+        id: uid('trk'),
+        name: 'Audio: Mid Accent',
+        muted: false,
+        color: '#254EDB',
+        clips,
+      });
+      totalClips += clips.length;
+    }
+  }
+
+  if (enableHigh && peaks.high.length > 0) {
+    const clips: TimelineClip[] = [];
+    for (let i = 0; i < peaks.high.length; i++) {
+      const p = peaks.high[i];
+      if (p.timeSec >= durationSec - 0.04) continue;
+      const amp = p.strength * intensity;
+      clips.push({
+        id: uid('clip'),
+        label: 'Air',
+        color: '#0D9488',
+        startSec: Number(clampNum(p.timeSec, 0, durationSec - 0.04).toFixed(2)),
+        endSec: Number(clampNum(p.timeSec + 0.36, 0.04, durationSec).toFixed(2)),
+        curve: 'peak',
+        peakPos: 0.25,
+        params: {
+          wind: clampParamVal('wind', 0.45 + 0.85 * amp),
+        },
+      });
+    }
+    if (clips.length > 0) {
+      tracks.push({
+        id: uid('trk'),
+        name: 'Audio: High Air',
+        muted: false,
+        color: '#0D9488',
+        clips,
+      });
+      totalClips += clips.length;
+    }
+  }
+
+  return { tracks, totalClips };
 }

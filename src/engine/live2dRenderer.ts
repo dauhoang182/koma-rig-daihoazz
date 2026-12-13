@@ -1,4 +1,23 @@
-import type { AvatarLandmarks, AvatarModel, CustomRigPin, PhysicsState, RectNorm, RigParams, RigPart } from '../types/rig';
+import type {
+  AvatarLandmarks,
+  AvatarModel,
+  CustomRigPin,
+  PhysicsState,
+  PostFxSettings,
+  RectNorm,
+  RigParams,
+  RigPart,
+} from '../types/rig';
+
+export interface OnionSkinGhostPass {
+  params: RigParams;
+  physics: PhysicsState;
+  camera: CameraTransform;
+  tint: [number, number, number];
+  opacity: number;
+  visibilityOverrides?: Record<string, boolean> | null;
+  customPins?: CustomRigPin[];
+}
 
 interface LoadedPartGPU {
   partId: string;
@@ -94,6 +113,114 @@ const FRAG_SRC = `
     }
     if (finalAlpha < 0.004) discard;
     gl_FragColor = vec4(texColor.rgb * u_tint, finalAlpha);
+  }
+`;
+
+const POST_VERT_SRC = `
+  attribute vec2 a_pos;
+  varying vec2 v_uv;
+  void main() {
+    v_uv = a_pos * 0.5 + 0.5;
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+  }
+`;
+
+const POST_FRAG_SRC = `
+  precision mediump float;
+  uniform sampler2D u_tex;
+  uniform vec2 u_texelSize;
+  uniform float u_time;
+  uniform float u_rimLight;
+  uniform vec2 u_rimDir;
+  uniform vec3 u_rimColor;
+  uniform float u_lineBoil;
+  uniform float u_chromatic;
+  uniform float u_impact;
+  uniform float u_bloom;
+
+  varying vec2 v_uv;
+
+  void main() {
+    vec2 uv = v_uv;
+
+    // 1) Hand-Drawn Line Boil (6-8 Hz quantized UV jitter strictly on alpha edges)
+    if (u_lineBoil > 0.005) {
+      float stepT = floor(u_time * 7.0);
+      float aC = texture2D(u_tex, uv).a;
+      float aL = texture2D(u_tex, uv - vec2(u_texelSize.x * 2.0, 0.0)).a;
+      float aR = texture2D(u_tex, uv + vec2(u_texelSize.x * 2.0, 0.0)).a;
+      float aU = texture2D(u_tex, uv + vec2(0.0, u_texelSize.y * 2.0)).a;
+      float aD = texture2D(u_tex, uv - vec2(0.0, u_texelSize.y * 2.0)).a;
+      float edge = clamp((abs(aR - aL) + abs(aU - aD)) * 1.8 + step(0.02, aC) * step(aC, 0.96), 0.0, 1.0);
+      vec2 cell = floor(uv * 90.0);
+      float n1 = fract(sin(dot(cell + stepT * 13.7, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      float n2 = fract(sin(dot(cell + stepT * 29.3, vec2(39.346, 11.135))) * 43758.5453) - 0.5;
+      uv += vec2(n1, n2) * u_texelSize * (2.6 * u_lineBoil * edge);
+    }
+
+    vec4 base = texture2D(u_tex, uv);
+    vec3 col = base.rgb;
+    float baseA = base.a;
+    float fxA = 0.0;
+
+    // 2) Chromatic Aberration (RGB split with clean transparent alpha preservation)
+    if (u_chromatic > 0.005) {
+      vec2 off = vec2(u_texelSize.x * (6.0 * u_chromatic), u_texelSize.y * (1.5 * u_chromatic));
+      vec4 cR = texture2D(u_tex, uv + off);
+      vec4 cB = texture2D(u_tex, uv - off);
+      col = vec3(
+        mix(base.r, cR.r, clamp(cR.a, 0.0, 1.0) * 0.85 + 0.15 * u_chromatic),
+        base.g,
+        mix(base.b, cB.b, clamp(cB.a, 0.0, 1.0) * 0.85 + 0.15 * u_chromatic)
+      );
+      fxA = max(fxA, max(cR.a, cB.a) * (0.7 * u_chromatic));
+    }
+
+    // 3) 2D Alpha-Boundary Rim Light (crisp cel-shaded edge highlight along light direction)
+    if (u_rimLight > 0.005 && baseA > 0.02) {
+      vec2 d1 = u_rimDir * u_texelSize * 2.5;
+      vec2 d2 = u_rimDir * u_texelSize * 5.0;
+      float a1 = texture2D(u_tex, uv + d1).a;
+      float a2 = texture2D(u_tex, uv + d2).a;
+      float rim = clamp(baseA - min(a1, a2), 0.0, 1.0);
+      float rimMask = smoothstep(0.18, 0.72, rim);
+      col = mix(col, min(vec3(1.0), col * 0.35 + u_rimColor * 1.15), rimMask * u_rimLight * 0.9);
+    }
+
+    // 4) Selective Bloom (bright-pass 4-tap glow, alpha-safe for transparent export)
+    if (u_bloom > 0.005) {
+      vec2 bOff = u_texelSize * 3.5;
+      vec4 s1 = texture2D(u_tex, uv + vec2( bOff.x,  bOff.y));
+      vec4 s2 = texture2D(u_tex, uv + vec2(-bOff.x,  bOff.y));
+      vec4 s3 = texture2D(u_tex, uv + vec2( bOff.x, -bOff.y));
+      vec4 s4 = texture2D(u_tex, uv + vec2(-bOff.x, -bOff.y));
+      float w1 = smoothstep(0.62, 0.96, dot(s1.rgb, vec3(0.299, 0.587, 0.114)) * s1.a);
+      float w2 = smoothstep(0.62, 0.96, dot(s2.rgb, vec3(0.299, 0.587, 0.114)) * s2.a);
+      float w3 = smoothstep(0.62, 0.96, dot(s3.rgb, vec3(0.299, 0.587, 0.114)) * s3.a);
+      float w4 = smoothstep(0.62, 0.96, dot(s4.rgb, vec3(0.299, 0.587, 0.114)) * s4.a);
+      vec3 bSum = (s1.rgb * w1 + s2.rgb * w2 + s3.rgb * w3 + s4.rgb * w4) * 0.25;
+      float bAlpha = (w1 * s1.a + w2 * s2.a + w3 * s3.a + w4 * s4.a) * 0.25;
+      col = min(vec3(1.0), col + bSum * (0.95 * u_bloom));
+      fxA = max(fxA, bAlpha * (0.55 * u_bloom));
+    }
+
+    // Clean transparent alpha (never darkens edges on alpha exports)
+    float outA = max(baseA, fxA);
+
+    // 5) Anime Impact Frames (high-contrast stylized B&W/invert punch)
+    if (u_impact > 0.005 && outA > 0.01) {
+      float luma = dot(col, vec3(0.299, 0.587, 0.114));
+      vec2 p = uv - vec2(0.5);
+      float angle = atan(p.y, p.x);
+      float rays = step(0.72, sin(angle * 28.0 + floor(u_time * 24.0) * 1.7));
+      float hi = step(0.46, luma);
+      vec3 impactCol = mix(vec3(0.04, 0.04, 0.06), vec3(0.98, 0.98, 1.0), 1.0 - hi);
+      impactCol = mix(impactCol, vec3(1.0, 0.96, 0.88), rays * 0.22 * step(0.18, length(p)));
+      col = mix(col, impactCol, clamp(u_impact, 0.0, 1.0));
+    }
+
+    if (outA < 0.003) discard;
+    gl_FragColor = vec4(col, outA);
   }
 `;
 
@@ -407,6 +534,25 @@ export class Live2DWebGLRenderer {
   private blushIdxBuf: WebGLBuffer;
   private blushQuad = new Float32Array(8);
 
+  // Reusable Single-FBO Post-FX resources (0-GC in steady-state 60fps loop)
+  private postProgram: WebGLProgram;
+  private postLocPos: number;
+  private postUTex: WebGLUniformLocation | null;
+  private postUTexelSize: WebGLUniformLocation | null;
+  private postUTime: WebGLUniformLocation | null;
+  private postURimLight: WebGLUniformLocation | null;
+  private postURimDir: WebGLUniformLocation | null;
+  private postURimColor: WebGLUniformLocation | null;
+  private postULineBoil: WebGLUniformLocation | null;
+  private postUChromatic: WebGLUniformLocation | null;
+  private postUImpact: WebGLUniformLocation | null;
+  private postUBloom: WebGLUniformLocation | null;
+  private postQuadBuf: WebGLBuffer;
+  private postFbo: WebGLFramebuffer | null = null;
+  private postFboTex: WebGLTexture | null = null;
+  private postFboW = 0;
+  private postFboH = 0;
+
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     const gl = canvas.getContext('webgl', {
@@ -462,8 +608,67 @@ export class Live2DWebGLRenderer {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.blushIdxBuf);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 1, 3, 2]), gl.STATIC_DRAW);
 
+    // Compile Single-FBO Anime Post-FX program (reusable fullscreen quad)
+    const pvs = compileShader(gl, gl.VERTEX_SHADER, POST_VERT_SRC);
+    const pfs = compileShader(gl, gl.FRAGMENT_SHADER, POST_FRAG_SRC);
+    const postProgram = gl.createProgram()!;
+    gl.attachShader(postProgram, pvs);
+    gl.attachShader(postProgram, pfs);
+    gl.linkProgram(postProgram);
+    if (!gl.getProgramParameter(postProgram, gl.LINK_STATUS)) {
+      throw new Error(`Post-FX program link error: ${gl.getProgramInfoLog(postProgram)}`);
+    }
+    this.postProgram = postProgram;
+    this.postLocPos = gl.getAttribLocation(postProgram, 'a_pos');
+    this.postUTex = gl.getUniformLocation(postProgram, 'u_tex');
+    this.postUTexelSize = gl.getUniformLocation(postProgram, 'u_texelSize');
+    this.postUTime = gl.getUniformLocation(postProgram, 'u_time');
+    this.postURimLight = gl.getUniformLocation(postProgram, 'u_rimLight');
+    this.postURimDir = gl.getUniformLocation(postProgram, 'u_rimDir');
+    this.postURimColor = gl.getUniformLocation(postProgram, 'u_rimColor');
+    this.postULineBoil = gl.getUniformLocation(postProgram, 'u_lineBoil');
+    this.postUChromatic = gl.getUniformLocation(postProgram, 'u_chromatic');
+    this.postUImpact = gl.getUniformLocation(postProgram, 'u_impact');
+    this.postUBloom = gl.getUniformLocation(postProgram, 'u_bloom');
+
+    this.postQuadBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.postQuadBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+    gl.useProgram(program);
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  private ensurePostFbo(w: number, h: number): boolean {
+    const gl = this.gl;
+    if (this.postFbo && this.postFboTex && this.postFboW === w && this.postFboH === h) {
+      return true;
+    }
+    if (!this.postFbo) {
+      this.postFbo = gl.createFramebuffer();
+    }
+    if (!this.postFboTex) {
+      this.postFboTex = gl.createTexture();
+    }
+    if (!this.postFbo || !this.postFboTex) return false;
+    gl.bindTexture(gl.TEXTURE_2D, this.postFboTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.postFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.postFboTex, 0);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      return false;
+    }
+    this.postFboW = w;
+    this.postFboH = h;
+    return true;
   }
 
   public syncParts(parts: RigPart[], ultraMesh = false): void {
@@ -663,14 +868,161 @@ export class Live2DWebGLRenderer {
       ultraMesh?: boolean;
       customPins?: CustomRigPin[];
       visibilityOverrides?: Record<string, boolean> | null;
+      postFx?: PostFxSettings;
+      timeSec?: number;
+      ghostPasses?: OnionSkinGhostPass[];
+    }
+  ): void {
+    const gl = this.gl;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    const postFx = options.postFx;
+    const effRim = Math.min(1, Math.max(0, (postFx?.rimLight ?? 0) + (params.fxRimLight ?? 0)));
+    const effBoil = Math.min(1, Math.max(0, (postFx?.lineBoil ?? 0) + (params.fxLineBoil ?? 0)));
+    const effChroma = Math.min(1, Math.max(0, (postFx?.chromatic ?? 0) + (params.fxChromatic ?? 0)));
+    const effImpact = Math.min(1, Math.max(0, (postFx?.impactFrame ?? 0) + (params.fxImpact ?? 0)));
+    const effBloom = Math.min(1, Math.max(0, (postFx?.bloom ?? 0) + (params.fxBloom ?? 0)));
+    const wantPostFx =
+      effRim > 0.005 ||
+      effBoil > 0.005 ||
+      effChroma > 0.005 ||
+      effImpact > 0.005 ||
+      effBloom > 0.005;
+    const usePostFx = wantPostFx && this.ensurePostFbo(w, h);
+    const ghosts = options.ghostPasses;
+    const hasGhosts = Boolean(ghosts && ghosts.length > 0);
+
+    // 1) Draw main character into offscreen FBO if Post-FX active, else directly to screen
+    if (usePostFx) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.postFbo);
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.renderScenePass(model, params, physics, camera, {
+        showMesh: options.showMesh,
+        highlightedPartId: options.highlightedPartId,
+        ultraMesh: options.ultraMesh,
+        customPins: options.customPins,
+        visibilityOverrides: options.visibilityOverrides,
+        castShadow: Boolean(postFx?.castShadow),
+        castShadowOpacity: postFx?.castShadowOpacity ?? 0.22,
+      });
+
+      // Blit to default framebuffer (draw Onion Skinning ghosts first so FX only affects active frame)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (hasGhosts && ghosts) {
+        for (let gi = 0; gi < ghosts.length; gi++) {
+          const g = ghosts[gi];
+          this.renderScenePass(model, g.params, g.physics, g.camera, {
+            showMesh: false,
+            highlightedPartId: null,
+            ultraMesh: options.ultraMesh,
+            customPins: g.customPins,
+            visibilityOverrides: g.visibilityOverrides,
+            castShadow: false,
+            castShadowOpacity: 0,
+            ghostTint: g.tint,
+            ghostOpacity: g.opacity,
+          });
+        }
+      }
+
+      // Fullscreen Single-FBO Anime Post-FX Pass
+      gl.useProgram(this.postProgram);
+      if (!hasGhosts) {
+        gl.disable(gl.BLEND);
+      } else {
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.postFboTex);
+      gl.uniform1i(this.postUTex, 0);
+      gl.uniform2f(this.postUTexelSize, 1 / Math.max(1, w), 1 / Math.max(1, h));
+      gl.uniform1f(this.postUTime, options.timeSec ?? 0);
+      gl.uniform1f(this.postURimLight, effRim);
+      const rimRad = ((postFx?.rimAngleDeg ?? 35) * Math.PI) / 180;
+      gl.uniform2f(this.postURimDir, Math.cos(rimRad), Math.sin(rimRad));
+      const [rr, rg, rb] = parseHexTint(postFx?.rimColor ?? '#FFF3C4');
+      gl.uniform3f(this.postURimColor, rr, rg, rb);
+      gl.uniform1f(this.postULineBoil, effBoil);
+      gl.uniform1f(this.postUChromatic, effChroma);
+      gl.uniform1f(this.postUImpact, effImpact);
+      gl.uniform1f(this.postUBloom, effBloom);
+
+      gl.disableVertexAttribArray(this.locUv);
+      gl.disableVertexAttribArray(this.locAlpha);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.postQuadBuf);
+      gl.enableVertexAttribArray(this.postLocPos);
+      gl.vertexAttribPointer(this.postLocPos, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+      if (!hasGhosts) {
+        gl.enable(gl.BLEND);
+      }
+      return;
+    }
+
+    // Fast-path: 0 extra GPU passes when Post-FX are all disabled
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    if (hasGhosts && ghosts) {
+      for (let gi = 0; gi < ghosts.length; gi++) {
+        const g = ghosts[gi];
+        this.renderScenePass(model, g.params, g.physics, g.camera, {
+          showMesh: false,
+          highlightedPartId: null,
+          ultraMesh: options.ultraMesh,
+          customPins: g.customPins,
+          visibilityOverrides: g.visibilityOverrides,
+          castShadow: false,
+          castShadowOpacity: 0,
+          ghostTint: g.tint,
+          ghostOpacity: g.opacity,
+        });
+      }
+    }
+
+    this.renderScenePass(model, params, physics, camera, {
+      showMesh: options.showMesh,
+      highlightedPartId: options.highlightedPartId,
+      ultraMesh: options.ultraMesh,
+      customPins: options.customPins,
+      visibilityOverrides: options.visibilityOverrides,
+      castShadow: Boolean(postFx?.castShadow),
+      castShadowOpacity: postFx?.castShadowOpacity ?? 0.22,
+    });
+  }
+
+  private renderScenePass(
+    model: AvatarModel,
+    params: RigParams,
+    physics: PhysicsState,
+    camera: CameraTransform,
+    options: {
+      showMesh: boolean;
+      highlightedPartId: string | null;
+      ultraMesh?: boolean;
+      customPins?: CustomRigPin[];
+      visibilityOverrides?: Record<string, boolean> | null;
+      castShadow: boolean;
+      castShadowOpacity: number;
+      ghostTint?: [number, number, number];
+      ghostOpacity?: number;
     }
   ): void {
     const gl = this.gl;
     const densityTag = options.ultraMesh ? '2x' : '1x';
     const visOv = options.visibilityOverrides;
     const isPartVis = (p: RigPart) => (visOv && p.id in visOv ? visOv[p.id] : p.visible);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    const isGhost = Boolean(options.ghostTint);
+    const ghostOp = options.ghostOpacity ?? 1;
     gl.useProgram(this.program);
 
     const w = this.canvas.width;
@@ -690,12 +1042,14 @@ export class Live2DWebGLRenderer {
     gl.enableVertexAttribArray(this.locUv);
     gl.enableVertexAttribArray(this.locAlpha);
 
-    // Lookup sclera textures for Live2D Clipping Mask (eye_l_pupil -> eye_l, eye_r_pupil -> eye_r)
+    // Lookup sclera textures (eye clipping mask) & head_base texture (bangs cast shadow mask)
     let eyeLTex: WebGLTexture | null = null;
     let eyeRTex: WebGLTexture | null = null;
+    let headBaseTex: WebGLTexture | null = null;
     for (const gpu of this.partCache.values()) {
       if (gpu.role === 'eye_l') eyeLTex = gpu.texture;
       else if (gpu.role === 'eye_r') eyeRTex = gpu.texture;
+      else if (gpu.role === 'head_base') headBaseTex = gpu.texture;
     }
 
     // Build unified Atelier 3x3 Live2D Parent Warp Cage (restrained, zero-distortion head curve)
@@ -714,7 +1068,8 @@ export class Live2DWebGLRenderer {
 
     for (const part of sortedParts) {
       const shouldDrawBlush =
-        model.createdWith === 'local-smart' ? params.cheekBlush > 0.25 : params.cheekBlush > 0.02;
+        !isGhost &&
+        (model.createdWith === 'local-smart' ? params.cheekBlush > 0.25 : params.cheekBlush > 0.02);
       if (!blushDrawn && part.zIndex > 45 && shouldDrawBlush) {
         this.drawCheekBlush(model.landmarks, params, physics, headCage, aspect);
         blushDrawn = true;
@@ -753,6 +1108,26 @@ export class Live2DWebGLRenderer {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, gpu.texture);
 
+      // V3.0: 2D Alpha-Offset Cast Shadow for bangs (reuses u_maskTex = head_base + smoothstep)
+      if (!isGhost && options.castShadow && part.role === 'front_hair' && headBaseTex !== null) {
+        const shX = -ax * 0.0045;
+        const shY = 0.0085 - ay * 0.003;
+        gl.uniform2f(this.uPan, camera.panX + shX, camera.panY + shY);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, headBaseTex);
+        gl.uniform1i(this.uUseMask, 1);
+        gl.uniform2f(this.uMaskOffset, -shX, -shY);
+        gl.uniform1i(this.uMode, 0);
+        gl.uniform1f(
+          this.uOpacity,
+          partOpacity * Math.max(0.05, Math.min(0.45, options.castShadowOpacity))
+        );
+        gl.uniform3f(this.uTint, 0.24, 0.18, 0.42);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.triIndexBuffer);
+        gl.drawElements(gl.TRIANGLES, gpu.triIndices.length, gl.UNSIGNED_SHORT, 0);
+        gl.uniform2f(this.uPan, camera.panX, camera.panY);
+      }
+
       // Clip pupils cleanly inside sclera alpha mask (Live2D ID Clipping Mask)
       const useMask =
         (part.role === 'eye_l_pupil' && eyeLTex !== null) ||
@@ -768,15 +1143,15 @@ export class Live2DWebGLRenderer {
         gl.uniform2f(this.uMaskOffset, 0, 0);
       }
 
-      const [tr, tg, tb] = parseHexTint(part.tint);
+      const [tr, tg, tb] = options.ghostTint ?? parseHexTint(part.tint);
       gl.uniform1i(this.uMode, 0);
-      gl.uniform1f(this.uOpacity, partOpacity);
+      gl.uniform1f(this.uOpacity, partOpacity * ghostOp);
       gl.uniform3f(this.uTint, tr, tg, tb);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.triIndexBuffer);
       gl.drawElements(gl.TRIANGLES, gpu.triIndices.length, gl.UNSIGNED_SHORT, 0);
 
-      const isHighlighted = options.highlightedPartId === part.id;
-      if (options.showMesh || isHighlighted) {
+      const isHighlighted = !isGhost && options.highlightedPartId === part.id;
+      if (!isGhost && (options.showMesh || isHighlighted)) {
         gl.uniform1i(this.uUseMask, 0);
         gl.uniform1i(this.uMode, 1);
         gl.uniform1f(this.uOpacity, 1.0);
@@ -795,7 +1170,8 @@ export class Live2DWebGLRenderer {
     }
 
     const shouldDrawBlushEnd =
-      model.createdWith === 'local-smart' ? params.cheekBlush > 0.25 : params.cheekBlush > 0.02;
+      !isGhost &&
+      (model.createdWith === 'local-smart' ? params.cheekBlush > 0.25 : params.cheekBlush > 0.02);
     if (!blushDrawn && shouldDrawBlushEnd) {
       this.drawCheekBlush(model.landmarks, params, physics, headCage, aspect);
     }
@@ -1351,6 +1727,10 @@ export class Live2DWebGLRenderer {
     this.gl.deleteBuffer(this.blushUvBuf);
     this.gl.deleteBuffer(this.blushAlphaBuf);
     this.gl.deleteBuffer(this.blushIdxBuf);
+    this.gl.deleteBuffer(this.postQuadBuf);
+    if (this.postFboTex) this.gl.deleteTexture(this.postFboTex);
+    if (this.postFbo) this.gl.deleteFramebuffer(this.postFbo);
+    this.gl.deleteProgram(this.postProgram);
     this.gl.deleteProgram(this.program);
   }
 }

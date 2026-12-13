@@ -105,6 +105,11 @@ export const PARAM_META: Record<keyof RigParams, ParamMeta> = {
   camPanX:         { key: 'camPanX',         short: 'CamPanX',   min: -0.4,  max: 0.4,  defaultVal: 0,    mode: 'add' },
   camPanY:         { key: 'camPanY',         short: 'CamPanY',   min: -0.4,  max: 0.4,  defaultVal: 0,    mode: 'add' },
   camShake:        { key: 'camShake',        short: 'CamShake',  min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
+  fxRimLight:      { key: 'fxRimLight',      short: 'RimLight',  min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
+  fxLineBoil:      { key: 'fxLineBoil',      short: 'LineBoil',  min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
+  fxChromatic:     { key: 'fxChromatic',     short: 'ChromaFX',  min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
+  fxImpact:        { key: 'fxImpact',        short: 'ImpactFX',  min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
+  fxBloom:         { key: 'fxBloom',         short: 'BloomFX',   min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
 };
 
 const ALL_PARAM_KEYS = Object.keys(PARAM_META) as Array<keyof RigParams>;
