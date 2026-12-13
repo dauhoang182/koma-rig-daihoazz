@@ -10,6 +10,8 @@ export interface TimelineClip {
   startSec: number;
   endSec: number;
   curve: ClipCurve;
+  peakPos?: number; // 0.15..0.85 (default 0.5 for peak, 0.45 for bounce)
+  holdAfter?: boolean; // for ramp curve (default true for V2 compat; false releases after endSec)
   params: Partial<RigParams>;
   visibility?: Record<string, boolean>; // Optional part visibility override during [startSec..endSec]
 }
@@ -119,7 +121,7 @@ export function evaluateClipWeight(clip: TimelineClip, timeSec: number): number 
   if (timeSec < clip.startSec) return 0;
 
   if (clip.curve === 'ramp') {
-    if (timeSec >= clip.endSec) return 1;
+    if (timeSec >= clip.endSec) return clip.holdAfter === false ? 0 : 1;
     return easeInOutCubic((timeSec - clip.startSec) / dur);
   }
 
@@ -131,14 +133,37 @@ export function evaluateClipWeight(clip: TimelineClip, timeSec: number): number 
   const u = (timeSec - clip.startSec) / dur;
 
   if (clip.curve === 'peak') {
-    return Math.sin(u * Math.PI);
+    const p = clamp(clip.peakPos ?? 0.5, 0.15, 0.85);
+    return u <= p
+      ? Math.sin((u / p) * (Math.PI * 0.5))
+      : Math.cos(((u - p) / (1 - p)) * (Math.PI * 0.5));
   }
 
-  if (u < 0.45) {
-    return easeOutBack(u / 0.45);
+  const apex = clamp(clip.peakPos ?? 0.45, 0.15, 0.85);
+  if (u < apex) {
+    return easeOutBack(u / apex);
   }
-  const decay = (u - 0.45) / 0.55;
+  const decay = (u - apex) / (1 - apex);
   return Math.max(0, 1 - easeInOutCubic(decay));
+}
+
+export function getActiveParamKeysAtTime(
+  project: TimelineProject,
+  timeSec: number
+): Set<keyof RigParams> {
+  const keys = new Set<keyof RigParams>();
+  const hasSolo = project.tracks.some((t) => t.solo);
+  for (const tr of project.tracks) {
+    if (hasSolo ? !tr.solo : tr.muted) continue;
+    for (const clip of tr.clips) {
+      if (evaluateClipWeight(clip, timeSec) > 0.005) {
+        for (const k of Object.keys(clip.params) as Array<keyof RigParams>) {
+          keys.add(k);
+        }
+      }
+    }
+  }
+  return keys;
 }
 
 export function evaluateTimeline(

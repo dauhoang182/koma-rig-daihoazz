@@ -67,6 +67,10 @@ interface TimelinePanelProps {
   pngExportProgress: string | null;
   exportFraming: RecordingFramingMode;
   selectedClipId: string | null;
+  selectedTrackId?: string;
+  onSelectTrack?: (trackId: string) => void;
+  onDropPresetAt?: (presetId: string, timeSec: number, trackId?: string) => void;
+  onDropMacroAt?: (macroId: string, timeSec: number, trackId?: string) => void;
   currentParams: RigParams;
   snapSec: number;
   canUndo: boolean;
@@ -197,6 +201,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   pngExportProgress,
   exportFraming,
   selectedClipId,
+  selectedTrackId: controlledTrackId,
+  onSelectTrack,
+  onDropPresetAt,
+  onDropMacroAt,
   currentParams,
   snapSec,
   canUndo,
@@ -228,8 +236,21 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const lanesContainerRef = useRef<HTMLDivElement>(null);
   const importJsonRef = useRef<HTMLInputElement>(null);
   const importAudioRef = useRef<HTMLInputElement>(null);
-  const [selectedTrackId, setSelectedTrackId] = useState<string>(
+  const [internalTrackId, setInternalTrackId] = useState<string>(
     project.tracks[1]?.id || project.tracks[0]?.id || ''
+  );
+  const selectedTrackId =
+    controlledTrackId && project.tracks.some((t) => t.id === controlledTrackId)
+      ? controlledTrackId
+      : project.tracks.some((t) => t.id === internalTrackId)
+        ? internalTrackId
+        : project.tracks[0]?.id || '';
+  const setSelectedTrackId = useCallback(
+    (id: string) => {
+      setInternalTrackId(id);
+      onSelectTrack?.(id);
+    },
+    [onSelectTrack]
   );
   const [snapGuideSec, setSnapGuideSec] = useState<number | null>(null);
   const [dropHoverTarget, setDropHoverTarget] = useState<string | null>(null);
@@ -1149,10 +1170,22 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     e.stopPropagation();
     setDropHoverTarget(null);
     if (projectRef.current.tracks.find((t) => t.id === trackId)?.locked) return;
+    const rect = tracksAreaRef.current?.getBoundingClientRect();
+    const dropSec = rect ? pxToSec(e.clientX, rect.left, rect.width) : getLiveTime();
+    const presetId = e.dataTransfer.getData('application/x-komarig-preset');
+    if (presetId && onDropPresetAt) {
+      setSelectedTrackId(trackId);
+      onDropPresetAt(presetId, dropSec, trackId);
+      return;
+    }
+    const macroId = e.dataTransfer.getData('application/x-komarig-macro');
+    if (macroId && onDropMacroAt) {
+      setSelectedTrackId(trackId);
+      onDropMacroAt(macroId, dropSec, trackId);
+      return;
+    }
     const paramKey = readDraggedParam(e);
     if (!paramKey) return;
-    const rect = tracksAreaRef.current?.getBoundingClientRect();
-    const dropSec = rect ? pxToSec(e.clientX, rect.left, rect.width) : currentTime;
     const meta = PARAM_META[paramKey];
     const initVal = defaultValueForAddedParam(paramKey, currentParams);
     const len = 0.6;
@@ -1181,10 +1214,20 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setDropHoverTarget(null);
+    const rect = tracksAreaRef.current?.getBoundingClientRect();
+    const dropSec = rect ? pxToSec(e.clientX, rect.left, rect.width) : getLiveTime();
+    const presetId = e.dataTransfer.getData('application/x-komarig-preset');
+    if (presetId && onDropPresetAt) {
+      onDropPresetAt(presetId, dropSec);
+      return;
+    }
+    const macroId = e.dataTransfer.getData('application/x-komarig-macro');
+    if (macroId && onDropMacroAt) {
+      onDropMacroAt(macroId, dropSec);
+      return;
+    }
     const paramKey = readDraggedParam(e);
     if (!paramKey) return;
-    const rect = tracksAreaRef.current?.getBoundingClientRect();
-    const dropSec = rect ? pxToSec(e.clientX, rect.left, rect.width) : currentTime;
     const meta = PARAM_META[paramKey];
     const initVal = defaultValueForAddedParam(paramKey, currentParams);
     const len = 0.6;
@@ -1874,6 +1917,40 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   </Tip>
                 ))}
               </div>
+
+              {(selectedClip.curve === 'peak' || selectedClip.curve === 'bounce') && (
+                <Tip text="Kéo lệch vị trí đỉnh (15%–85%) để chỉnh nhịp đánh nhanh/chậm">
+                  <label className="inline-flex items-center gap-1 shrink-0 rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[9.5px] font-mono-num text-[#475569]">
+                    <span>Đỉnh</span>
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={0.85}
+                      step={0.05}
+                      value={selectedClip.peakPos ?? (selectedClip.curve === 'bounce' ? 0.45 : 0.5)}
+                      onChange={(e) => updateSelectedClip({ peakPos: parseFloat(e.target.value) })}
+                      className="w-12 accent-[#254EDB] cursor-pointer"
+                    />
+                    <span>{Math.round((selectedClip.peakPos ?? (selectedClip.curve === 'bounce' ? 0.45 : 0.5)) * 100)}%</span>
+                  </label>
+                </Tip>
+              )}
+
+              {selectedClip.curve === 'ramp' && (
+                <Tip text="Bật: giữ giá trị sau clip · Tắt: nhả về 0 sau khi hết clip">
+                  <button
+                    type="button"
+                    onClick={() => updateSelectedClip({ holdAfter: selectedClip!.holdAfter === false })}
+                    className={`shrink-0 px-1.5 py-0.5 rounded border text-[9.5px] font-medium cursor-pointer ${
+                      selectedClip.holdAfter !== false
+                        ? 'border-[#254EDB]/40 bg-[#EEF2FD] text-[#254EDB]'
+                        : 'border-[#CBD5E1] bg-white text-[#64748B]'
+                    }`}
+                  >
+                    {selectedClip.holdAfter !== false ? 'Giữ sau' : 'Tự nhả'}
+                  </button>
+                </Tip>
+              )}
 
               <div className="flex items-center gap-1 shrink-0 font-mono-num text-[10px] text-[#475569]">
                 <input
