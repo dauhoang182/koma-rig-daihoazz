@@ -73,6 +73,8 @@ export interface RigParams {
 
   // V3.0 Sprint 2: 1-Slider Area-Preserving Squash & Stretch (-1 .. 1, default 0)
   squashStretch?: number;
+  // V3.0 Sprint 3: Physics Mix (0..1, default 1 — set to 0 at hard scene cuts)
+  physicsMix?: number;
 }
 
 export interface CustomRigPin {

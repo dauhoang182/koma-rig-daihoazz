@@ -153,6 +153,12 @@ interface TimelinePanelProps {
   batchExportProgress?: string | null;
   ffmpegStatus?: FfmpegStatus | null;
   onCheckFfmpegStatus?: () => void;
+  isPhysicsBaked?: boolean;
+  onBakePhysics?: () => void;
+  onClearBakedPhysics?: () => void;
+  videoToRigProgress?: string | null;
+  onExtractVideoToRig?: (file: File) => void;
+  onImportMotionBlueprint?: (file: File) => void;
 }
 
 const CURVE_OPTIONS: Array<{ id: ClipCurve; label: string; hint: string }> = [
@@ -334,11 +340,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   batchExportProgress,
   ffmpegStatus,
   onCheckFfmpegStatus,
+  isPhysicsBaked = false,
+  onBakePhysics,
+  onClearBakedPhysics,
+  videoToRigProgress = null,
+  onExtractVideoToRig,
+  onImportMotionBlueprint,
 }) => {
   const tracksAreaRef = useRef<HTMLDivElement>(null);
   const lanesContainerRef = useRef<HTMLDivElement>(null);
   const importJsonRef = useRef<HTMLInputElement>(null);
   const importAudioRef = useRef<HTMLInputElement>(null);
+  const videoToRigInputRef = useRef<HTMLInputElement>(null);
+  const blueprintInputRef = useRef<HTMLInputElement>(null);
   const [internalTrackId, setInternalTrackId] = useState<string>(
     project.tracks[1]?.id || project.tracks[0]?.id || ''
   );
@@ -2180,6 +2194,28 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               if (f) void handleImportJson(f);
             }}
           />
+          <input
+            ref={videoToRigInputRef}
+            type="file"
+            accept="video/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f && onExtractVideoToRig) onExtractVideoToRig(f);
+            }}
+          />
+          <input
+            ref={blueprintInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f && onImportMotionBlueprint) onImportMotionBlueprint(f);
+            }}
+          />
 
           <Tip text={isExpanded ? 'Thu gọn Timeline' : 'Mở rộng Timeline'}>
             <button
@@ -2444,6 +2480,87 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                               {batchShots.length}
                             </span>
                           )}
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {/* V3.0 Sprint 3: Bake Physics, Deterministic Seed & Offline Video-to-Rig */}
+                  {(onBakePhysics || onExtractVideoToRig) && (
+                    <>
+                      <div className="my-1 border-t border-[#EAE5DC]" />
+                      {onBakePhysics && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            if (isPhysicsBaked && onClearBakedPhysics) {
+                              onClearBakedPhysics();
+                            } else {
+                              onBakePhysics();
+                            }
+                          }}
+                          className={`w-full text-left px-2 py-1.5 rounded flex items-center justify-between gap-2 cursor-pointer ${
+                            isPhysicsBaked
+                              ? 'bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]'
+                              : 'hover:bg-[#F5F2EB] text-[#1A1917]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 font-medium">
+                            <Sparkles className="w-3 h-3 shrink-0 text-[#059669]" />
+                            <span>{isPhysicsBaked ? 'Tắt Bake Vật lý' : 'Bake Vật lý (tua ngược mượt)'}</span>
+                          </span>
+                          {isPhysicsBaked && (
+                            <span className="text-[9px] font-semibold px-1 rounded bg-[#A7F3D0] text-[#065F46]">
+                              ON
+                            </span>
+                          )}
+                        </button>
+                      )}
+                      <div className="px-2 py-1 flex items-center justify-between gap-2 text-[10.5px] text-[#4C4843]">
+                        <span>Seed Idle/Blink</span>
+                        <input
+                          type="number"
+                          value={project.seed ?? 1337}
+                          onChange={(e) => {
+                            const nextSeed = parseInt(e.target.value, 10);
+                            if (!Number.isNaN(nextSeed)) {
+                              onChangeProject((prev) => ({ ...prev, seed: nextSeed }));
+                            }
+                          }}
+                          className="w-16 rounded border border-[#DFD9CE] bg-white px-1.5 py-0.5 text-right font-mono-num text-[10px] text-[#1A1917] focus:outline-none focus:border-[#254EDB]"
+                        />
+                      </div>
+                      {onExtractVideoToRig && (
+                        <button
+                          type="button"
+                          disabled={Boolean(videoToRigProgress)}
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            videoToRigInputRef.current?.click();
+                          }}
+                          className="w-full text-left px-2 py-1.5 rounded hover:bg-[#EFF6FF] flex items-center justify-between gap-2 text-[#0369A1] disabled:opacity-50 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 font-medium">
+                            <Film className="w-3 h-3 shrink-0" />
+                            <span>
+                              {videoToRigProgress ? `Video-to-Rig ${videoToRigProgress}` : 'Video-to-Rig (2–10s)'}
+                            </span>
+                          </span>
+                          <span className="text-[9px] text-[#7A746B]">Lazy</span>
+                        </button>
+                      )}
+                      {onImportMotionBlueprint && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            blueprintInputRef.current?.click();
+                          }}
+                          className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center gap-2 text-[#1A1917] cursor-pointer"
+                        >
+                          <Upload className="w-3 h-3 text-[#0284C7]" />
+                          <span>Nạp Motion Blueprint (.json)</span>
                         </button>
                       )}
                     </>

@@ -57,6 +57,7 @@ export interface TimelineProject {
   tracks: TimelineTrack[];
   markers?: TimelineMarker[];
   workArea?: TimelineWorkArea;
+  seed?: number; // V3.0 Sprint 3 deterministic RNG seed (default 1337)
 }
 
 export interface SavedTimelineMacro {
@@ -116,6 +117,7 @@ export const PARAM_META: Record<keyof RigParams, ParamMeta> = {
   fxImpact:        { key: 'fxImpact',        short: 'ImpactFX',  min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
   fxBloom:         { key: 'fxBloom',         short: 'BloomFX',   min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
   squashStretch:   { key: 'squashStretch',   short: 'Squash',    min: -1,    max: 1,    defaultVal: 0,    mode: 'add' },
+  physicsMix:      { key: 'physicsMix',      short: 'PhysMix',   min: 0,     max: 1,    defaultVal: 1,    mode: 'set' },
 };
 
 const ALL_PARAM_KEYS = Object.keys(PARAM_META) as Array<keyof RigParams>;

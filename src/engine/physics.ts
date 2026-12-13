@@ -67,7 +67,10 @@ export function stepPhysics(
     }
   }
 
-  if (!enabled || params.physicsStrength <= 0.001) {
+  const rawMix = (params as unknown as { physicsMix?: number }).physicsMix;
+  const physicsMix = rawMix !== undefined ? Math.max(0, Math.min(1, rawMix)) : 1;
+
+  if (!enabled || params.physicsStrength <= 0.001 || physicsMix <= 0.001) {
     // Smooth decay back to neutral
     const decay = Math.exp(-8 * clampedDt);
     state.hairL.angle *= decay;
@@ -97,7 +100,7 @@ export function stepPhysics(
     params.wind *
     (0.32 * Math.sin(state.windPhase * 0.94 + 0.45) + 0.16 * Math.sin(state.windPhase * 2.1 + 1.4));
 
-  const physScale = params.physicsStrength;
+  const physScale = params.physicsStrength * physicsMix;
   const hairScale = params.hairPhysics * physScale;
   const bustScale = params.bustPhysics * physScale;
 
@@ -254,4 +257,117 @@ export function evaluateMotion(motionId: MotionId, t: number): Partial<RigParams
       };
     }
   }
+}
+
+// ============================================================================
+// Bake Physics to Timeline (17 floats / frame, 0-GC runtime sampling)
+// ============================================================================
+
+const BAKED_STRIDE = 17;
+
+export interface BakedPhysicsTrack {
+  fps: number;
+  durationSec: number;
+  frameCount: number;
+  data: Float32Array;
+}
+
+function packPhysicsFrame(data: Float32Array, offset: number, s: PhysicsState): void {
+  data[offset] = s.hairL.angle;
+  data[offset + 1] = s.hairL.vel;
+  data[offset + 2] = s.hairR.angle;
+  data[offset + 3] = s.hairR.vel;
+  data[offset + 4] = s.bangs.angle;
+  data[offset + 5] = s.bangs.vel;
+  data[offset + 6] = s.backHair.angle;
+  data[offset + 7] = s.backHair.vel;
+  data[offset + 8] = s.skirtFront.angle;
+  data[offset + 9] = s.skirtFront.vel;
+  data[offset + 10] = s.skirtBack.angle;
+  data[offset + 11] = s.skirtBack.vel;
+  data[offset + 12] = s.accessory.angle;
+  data[offset + 13] = s.accessory.vel;
+  data[offset + 14] = s.bust.offsetY;
+  data[offset + 15] = s.bust.offsetX;
+  data[offset + 16] = s.bounce.offsetY;
+}
+
+export function bakePhysicsTimeline(opts: {
+  durationSec: number;
+  fps?: number;
+  enabled: boolean;
+  evaluateParamsAt: (timeSec: number) => RigParams;
+  warmUpLoop?: boolean;
+}): BakedPhysicsTrack {
+  const fps = Math.max(15, Math.min(120, Math.round(opts.fps ?? 60)));
+  const durationSec = Math.max(0.1, opts.durationSec);
+  const dt = 1 / fps;
+  const frameCount = Math.max(2, Math.ceil(durationSec * fps) + 1);
+  const data = new Float32Array(frameCount * BAKED_STRIDE);
+
+  const sim = createInitialPhysicsState();
+  const initT = opts.warmUpLoop ? Math.max(0, durationSec - 1.5) : 0;
+  const initParams = opts.evaluateParamsAt(initT);
+  sim.prevAngleX = initParams.angleX;
+  sim.prevAngleY = initParams.angleY;
+  sim.prevAngleZ = initParams.angleZ;
+  sim.prevBodyX = initParams.bodyAngleX;
+
+  if (opts.warmUpLoop) {
+    const warmSteps = Math.max(1, Math.round(1.5 * fps));
+    const warmStart = durationSec - 1.5;
+    for (let wi = 0; wi < warmSteps; wi++) {
+      const rawT = warmStart + wi * dt;
+      const wrappedT = ((rawT % durationSec) + durationSec) % durationSec;
+      stepPhysics(sim, opts.evaluateParamsAt(wrappedT), dt, opts.enabled);
+    }
+  }
+
+  for (let f = 0; f < frameCount; f++) {
+    const t = Math.min(durationSec, f * dt);
+    if (f > 0 || opts.warmUpLoop) {
+      stepPhysics(sim, opts.evaluateParamsAt(t), dt, opts.enabled);
+    }
+    packPhysicsFrame(data, f * BAKED_STRIDE, sim);
+  }
+
+  return { fps, durationSec, frameCount, data };
+}
+
+export function sampleBakedPhysics(
+  track: BakedPhysicsTrack,
+  timeSec: number,
+  out: PhysicsState,
+  physicsMix = 1
+): void {
+  if (track.frameCount <= 0) return;
+  const mix = physicsMix < 0 ? 0 : physicsMix > 1 ? 1 : physicsMix;
+  const clampedT =
+    timeSec < 0 ? 0 : timeSec > track.durationSec ? track.durationSec : timeSec;
+  const exactFrame = clampedT * track.fps;
+  const f0 = Math.min(track.frameCount - 1, Math.max(0, Math.floor(exactFrame)));
+  const f1 = Math.min(track.frameCount - 1, f0 + 1);
+  const alpha = exactFrame - f0;
+
+  const d = track.data;
+  const o0 = f0 * BAKED_STRIDE;
+  const o1 = f1 * BAKED_STRIDE;
+
+  out.hairL.angle = (d[o0] + (d[o1] - d[o0]) * alpha) * mix;
+  out.hairL.vel = (d[o0 + 1] + (d[o1 + 1] - d[o0 + 1]) * alpha) * mix;
+  out.hairR.angle = (d[o0 + 2] + (d[o1 + 2] - d[o0 + 2]) * alpha) * mix;
+  out.hairR.vel = (d[o0 + 3] + (d[o1 + 3] - d[o0 + 3]) * alpha) * mix;
+  out.bangs.angle = (d[o0 + 4] + (d[o1 + 4] - d[o0 + 4]) * alpha) * mix;
+  out.bangs.vel = (d[o0 + 5] + (d[o1 + 5] - d[o0 + 5]) * alpha) * mix;
+  out.backHair.angle = (d[o0 + 6] + (d[o1 + 6] - d[o0 + 6]) * alpha) * mix;
+  out.backHair.vel = (d[o0 + 7] + (d[o1 + 7] - d[o0 + 7]) * alpha) * mix;
+  out.skirtFront.angle = (d[o0 + 8] + (d[o1 + 8] - d[o0 + 8]) * alpha) * mix;
+  out.skirtFront.vel = (d[o0 + 9] + (d[o1 + 9] - d[o0 + 9]) * alpha) * mix;
+  out.skirtBack.angle = (d[o0 + 10] + (d[o1 + 10] - d[o0 + 10]) * alpha) * mix;
+  out.skirtBack.vel = (d[o0 + 11] + (d[o1 + 11] - d[o0 + 11]) * alpha) * mix;
+  out.accessory.angle = (d[o0 + 12] + (d[o1 + 12] - d[o0 + 12]) * alpha) * mix;
+  out.accessory.vel = (d[o0 + 13] + (d[o1 + 13] - d[o0 + 13]) * alpha) * mix;
+  out.bust.offsetY = (d[o0 + 14] + (d[o1 + 14] - d[o0 + 14]) * alpha) * mix;
+  out.bust.offsetX = (d[o0 + 15] + (d[o1 + 15] - d[o0 + 15]) * alpha) * mix;
+  out.bounce.offsetY = (d[o0 + 16] + (d[o1 + 16] - d[o0 + 16]) * alpha) * mix;
 }

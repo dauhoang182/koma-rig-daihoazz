@@ -233,7 +233,72 @@ export function evaluateOrganicIdle(nowSec: number): IdleActDelta {
   };
 }
 
+/**
+ * Pure deterministic Mulberry32 PRNG returning floats in [0, 1).
+ */
+export function createMulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const BLINK_CAP = 64;
+const _blinkStarts = new Float32Array(BLINK_CAP);
+const _blinkDurs = new Float32Array(BLINK_CAP);
+let _blinkCachedSeed = Number.NaN;
+let _blinkCount = 0;
+
+function ensureBlinkSchedule(seed: number): void {
+  if (_blinkCachedSeed === seed) return;
+  _blinkCachedSeed = seed;
+  _blinkCount = 0;
+  const rng = createMulberry32(seed ^ 0x9e3779b9);
+  let t = 0.8 + rng() * 1.8;
+  while (t < 59.5 && _blinkCount < BLINK_CAP) {
+    const dur = 0.16 + rng() * 0.08;
+    _blinkStarts[_blinkCount] = t;
+    _blinkDurs[_blinkCount] = dur;
+    _blinkCount++;
+    if (rng() < 0.18) {
+      t += dur + 0.14 + rng() * 0.12;
+    } else {
+      t += 2.2 + rng() * 2.6;
+    }
+  }
+}
+
+/**
+ * Pure 0-GC deterministic blink multiplier in [0, 1] (1 = open, 0 = closed)
+ * across 0..60s so timeline scrubbing & offline export always blink identically.
+ */
+export function evaluateDeterministicBlink(timeSec: number, seed = 1337): number {
+  ensureBlinkSchedule(seed);
+  const t = ((timeSec % 60) + 60) % 60;
+  for (let i = 0; i < _blinkCount; i++) {
+    const start = _blinkStarts[i];
+    if (t < start) break;
+    const dur = _blinkDurs[i];
+    const end = start + dur;
+    if (t <= end) {
+      const u = (t - start) / dur;
+      const closeAmt =
+        u < 0.4
+          ? Math.sin((u / 0.4) * Math.PI * 0.5)
+          : Math.cos(((u - 0.4) / 0.6) * Math.PI * 0.5);
+      return clamp01(1 - closeAmt);
+    }
+  }
+  return 1;
+}
+
 export interface IdleDirectorState {
+  seed: number;
+  rng: () => number;
   currentAct: IdleActSpec | null;
   actStartedAt: number;
   actDir: 1 | -1;
@@ -247,28 +312,31 @@ export interface IdleDirectorState {
   exprWeight: number;
 }
 
-function createShuffledQueue(excludeFirstId: string | null): IdleActSpec[] {
+function createShuffledQueue(excludeFirstId: string | null, rng: () => number): IdleActSpec[] {
   const pool = [...IDLE_ACTS];
   for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
   if (excludeFirstId && pool.length > 1 && pool[0].id === excludeFirstId) {
-    const swapIdx = 1 + Math.floor(Math.random() * (pool.length - 1));
+    const swapIdx = 1 + Math.floor(rng() * (pool.length - 1));
     [pool[0], pool[swapIdx]] = [pool[swapIdx], pool[0]];
   }
   return pool;
 }
 
-export function createIdleDirector(now: number): IdleDirectorState {
+export function createIdleDirector(now: number, seed = 1337): IdleDirectorState {
+  const rng = createMulberry32(seed);
   // Always open with an immediate, welcoming act ~750ms after landing so the page feels alive right away
   const openers = IDLE_ACTS.filter((a) => a.id === 'greet_talk' || a.id === 'curious_wink');
-  const first = openers[Math.floor(Math.random() * openers.length)] || IDLE_ACTS[0];
-  const rest = createShuffledQueue(first.id).filter((a) => a.id !== first.id);
+  const first = openers[Math.floor(rng() * openers.length)] || IDLE_ACTS[0];
+  const rest = createShuffledQueue(first.id, rng).filter((a) => a.id !== first.id);
   return {
+    seed,
+    rng,
     currentAct: null,
     actStartedAt: 0,
-    actDir: Math.random() > 0.5 ? 1 : -1,
+    actDir: rng() > 0.5 ? 1 : -1,
     bounceFired: false,
     nextActAt: now + 750,
     queue: [first, ...rest],
@@ -328,12 +396,12 @@ export function stepIdleDirector(
   } else {
     if (!director.currentAct && now >= director.nextActAt) {
       if (director.queue.length === 0) {
-        director.queue = createShuffledQueue(director.lastActId);
+        director.queue = createShuffledQueue(director.lastActId, director.rng);
       }
       const next = director.queue.shift()!;
       director.currentAct = next;
       director.actStartedAt = now;
-      director.actDir = Math.random() > 0.5 ? 1 : -1;
+      director.actDir = director.rng() > 0.5 ? 1 : -1;
       director.bounceFired = false;
       director.lastActId = next.id;
     }
@@ -359,7 +427,7 @@ export function stepIdleDirector(
     if (t >= 1) {
       director.currentAct = null;
       director.bounceFired = false;
-      director.nextActAt = now + 1150 + Math.random() * 1450;
+      director.nextActAt = now + 1150 + director.rng() * 1450;
     } else {
       activeLabel = act.label;
       if (act.bounceAt !== undefined && !director.bounceFired && t >= act.bounceAt) {

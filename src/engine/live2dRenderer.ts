@@ -647,6 +647,13 @@ export class Live2DWebGLRenderer {
   private blushIdxBuf: WebGLBuffer;
   private blushQuad = new Float32Array(8);
 
+  // V3.0 Sprint 3: 0-GC Reusable buffers for Rigid MLS CustomRigPin deformation (max 24 handles)
+  private mlsPx = new Float64Array(24);
+  private mlsPy = new Float64Array(24);
+  private mlsQx = new Float64Array(24);
+  private mlsQy = new Float64Array(24);
+  private mlsW = new Float64Array(24);
+
   // Reusable Single-FBO Post-FX resources (0-GC in steady-state 60fps loop)
   private postProgram: WebGLProgram;
   private postLocPos: number;
@@ -1386,6 +1393,7 @@ export class Live2DWebGLRenderer {
               return {
                 x: pin.x,
                 y: pin.y,
+                r,
                 invR2: 1 / (r * r),
                 dx: rawDx * scale,
                 dy: rawDy * scale,
@@ -1393,6 +1401,70 @@ export class Live2DWebGLRenderer {
               };
             })
         : [];
+
+    // V3.0 Sprint 3: Pre-build Rigid MLS control handles (0-GC reusable typed arrays)
+    let mlsCount = 0;
+    let mlsMaxR = 0.12;
+    if (activePins.length > 0) {
+      const mPx = this.mlsPx;
+      const mPy = this.mlsPy;
+      const mQx = this.mlsQx;
+      const mQy = this.mlsQy;
+      const pinCap = Math.min(8, activePins.length);
+      for (let pi = 0; pi < pinCap; pi++) {
+        const pin = activePins[pi];
+        if (pin.r > mlsMaxR) mlsMaxR = pin.r;
+        const px = pin.x * aspect;
+        const py = pin.y;
+        const qx = (pin.x + pin.dx) * aspect;
+        const qy = pin.y + pin.dy;
+        mPx[mlsCount] = px;
+        mPy[mlsCount] = py;
+        mQx[mlsCount] = qx;
+        mQy[mlsCount] = qy;
+        mlsCount++;
+        // Encode local pin rotation via a companion rotated handle at 0.28 * r
+        if (Math.abs(pin.rotDeg) > 0.05 && mlsCount < 20) {
+          const rad = (pin.rotDeg * Math.PI) / 180.0;
+          const arm = pin.r * 0.28;
+          mPx[mlsCount] = px + arm;
+          mPy[mlsCount] = py;
+          mQx[mlsCount] = qx + Math.cos(rad) * arm;
+          mQy[mlsCount] = qy + Math.sin(rad) * arm;
+          mlsCount++;
+        }
+      }
+      // Gotcha #3: Pair virtual fixed anchors at part.pivot and outer boundary radius
+      // so single-pin (P = 1) deformations bend smoothly while preserving lineart thickness.
+      const pivPx = part.pivot.x * aspect;
+      const pivPy = part.pivot.y;
+      let pivotFarEnough = true;
+      for (let pi = 0; pi < pinCap; pi++) {
+        const d = Math.hypot(pivPx - activePins[pi].x * aspect, pivPy - activePins[pi].y);
+        if (d < activePins[pi].r * 0.35) {
+          pivotFarEnough = false;
+          break;
+        }
+      }
+      if (pivotFarEnough && mlsCount < 22) {
+        mPx[mlsCount] = pivPx;
+        mPy[mlsCount] = pivPy;
+        mQx[mlsCount] = pivPx;
+        mQy[mlsCount] = pivPy;
+        mlsCount++;
+      }
+      // Add 2 outer-ring fixed anchors outside pin influence radius to prevent global drift
+      if (pinCap === 1 && mlsCount <= 22) {
+        const p0 = activePins[0];
+        const ringR = Math.max(0.09, p0.r * 1.45);
+        const a1x = p0.x * aspect - ringR;
+        const a1y = p0.y - ringR * 0.65;
+        const a2x = p0.x * aspect + ringR;
+        const a2y = p0.y + ringR * 0.65;
+        mPx[mlsCount] = a1x; mPy[mlsCount] = a1y; mQx[mlsCount] = a1x; mQy[mlsCount] = a1y; mlsCount++;
+        mPx[mlsCount] = a2x; mPy[mlsCount] = a2y; mQx[mlsCount] = a2x; mQy[mlsCount] = a2y; mlsCount++;
+      }
+    }
 
     const headBlend = part.followHead;
     const sinH = Math.sin(azRad * headBlend);
@@ -1755,23 +1827,72 @@ export class Live2DWebGLRenderer {
         }
       }
 
-      // 5.5) Generalized Custom Rig Pins (Gaussian RBF falloff deformers, fold-safe clamped)
-      if (activePins.length > 0) {
+      // 5.5) V3.0 Sprint 3: Rigid Moving Least Squares (MLS) for Custom Rig Pins (0-GC, preserves lineart width)
+      if (mlsCount >= 2) {
+        const vx = ux * aspect;
+        const vy = uy;
+        let minPinDist2 = 1e9;
         for (let pi = 0; pi < activePins.length; pi++) {
           const pin = activePins[pi];
-          const pdx = (ux - pin.x) * aspect;
-          const pdy = uy - pin.y;
-          const d2 = (pdx * pdx + pdy * pdy) * pin.invR2;
-          if (d2 < 9.0) {
-            const w = Math.exp(-0.5 * d2);
-            if (Math.abs(pin.rotDeg) > 0.05) {
-              const rad = ((pin.rotDeg * Math.PI) / 180.0) * w;
-              const [prx, pry] = rotateIsotropic(x, y, pin.x, pin.y, Math.cos(rad), Math.sin(rad), aspect);
-              x = prx;
-              y = pry;
+          const d2 = ((vx - pin.x * aspect) * (vx - pin.x * aspect) + (vy - pin.y) * (vy - pin.y)) * pin.invR2;
+          if (d2 < minPinDist2) minPinDist2 = d2;
+        }
+        if (minPinDist2 < 9.0) {
+          const mPx = this.mlsPx;
+          const mPy = this.mlsPy;
+          const mQx = this.mlsQx;
+          const mQy = this.mlsQy;
+          const mW = this.mlsW;
+          const invR2Ref = 1.0 / (mlsMaxR * mlsMaxR);
+          let sumW = 0;
+          let pStarX = 0;
+          let pStarY = 0;
+          let qStarX = 0;
+          let qStarY = 0;
+          for (let k = 0; k < mlsCount; k++) {
+            const ddx = vx - mPx[k];
+            const ddy = vy - mPy[k];
+            const distNorm = (ddx * ddx + ddy * ddy) * invR2Ref;
+            const wk = 1.0 / (distNorm * Math.sqrt(distNorm + 1e-6) + 1e-4);
+            mW[k] = wk;
+            sumW += wk;
+            pStarX += wk * mPx[k];
+            pStarY += wk * mPy[k];
+            qStarX += wk * mQx[k];
+            qStarY += wk * mQy[k];
+          }
+          if (sumW > 1e-8) {
+            const invSumW = 1.0 / sumW;
+            pStarX *= invSumW;
+            pStarY *= invSumW;
+            qStarX *= invSumW;
+            qStarY *= invSumW;
+
+            let mA = 0;
+            let mB = 0;
+            for (let k = 0; k < mlsCount; k++) {
+              const wk = mW[k];
+              const phx = mPx[k] - pStarX;
+              const phy = mPy[k] - pStarY;
+              const qhx = mQx[k] - qStarX;
+              const qhy = mQy[k] - qStarY;
+              mA += wk * (phx * qhx + phy * qhy);
+              mB += wk * (phx * qhy - phy * qhx);
             }
-            x += pin.dx * w;
-            y += pin.dy * w;
+            const norm = Math.hypot(mA, mB);
+            let newVx = qStarX;
+            let newVy = qStarY;
+            if (norm > 1e-7) {
+              const cosR = mA / norm;
+              const sinR = mB / norm;
+              const dvx = vx - pStarX;
+              const dvy = vy - pStarY;
+              newVx = qStarX + cosR * dvx - sinR * dvy;
+              newVy = qStarY + sinR * dvx + cosR * dvy;
+            }
+            const env = 1.0 - smoothstep(1.6, 3.0, Math.sqrt(minPinDist2));
+            x += (newVx / aspect - ux) * env;
+            y += (newVy - uy) * env;
           }
         }
       }

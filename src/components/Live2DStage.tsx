@@ -19,10 +19,15 @@ import {
 import {
   createInitialPhysicsState,
   evaluateMotion,
+  sampleBakedPhysics,
   stepPhysics,
   triggerBounceImpulse,
+  type BakedPhysicsTrack,
 } from '../engine/physics';
-import { evaluateOrganicIdle } from '../engine/idleChoreographer';
+import {
+  evaluateDeterministicBlink,
+  evaluateOrganicIdle,
+} from '../engine/idleChoreographer';
 import { MOTION_PRESETS } from '../engine/presets';
 import {
   StageVideoRecorder,
@@ -154,6 +159,8 @@ interface Live2DStageProps {
   onionSkinGhostsRef?: React.MutableRefObject<OnionSkinGhostPass[] | null>;
   isPuppetRecording?: boolean;
   onPuppetFrameSample?: (params: RigParams) => void;
+  bakedPhysicsRef?: React.MutableRefObject<BakedPhysicsTrack | null>;
+  timelineSeed?: number;
 }
 
 declare global {
@@ -220,6 +227,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     onionSkinGhostsRef,
     isPuppetRecording = false,
     onPuppetFrameSample,
+    bakedPhysicsRef,
+    timelineSeed = 1337,
   },
   ref
 ) {
@@ -270,6 +279,10 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   isPuppetRecordingRef.current = isPuppetRecording;
   const onPuppetFrameSampleRef = useRef(onPuppetFrameSample);
   onPuppetFrameSampleRef.current = onPuppetFrameSample;
+  const bakedPhysicsRefRef = useRef(bakedPhysicsRef);
+  bakedPhysicsRefRef.current = bakedPhysicsRef;
+  const timelineSeedRef = useRef(timelineSeed);
+  timelineSeedRef.current = timelineSeed;
   const [draggingCustomPin, setDraggingCustomPin] = useState<{
     id: string;
     moveAnchor: boolean;
@@ -835,21 +848,30 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         }
       }
 
-      // 4) Auto Blink (respects wink / sleepy base eye openness)
+      // 4) Auto Blink (deterministic Mulberry32 in Timeline mode; organic in Studio mode)
       if (s.autoBlink) {
-        if (blinkStartAt < 0 && now >= nextBlinkAt) {
-          blinkStartAt = now;
-        }
-        if (blinkStartAt >= 0) {
-          const bt = (now - blinkStartAt) / blinkDuration;
-          if (bt >= 1) {
-            blinkStartAt = -1;
-            const doubleBlink = Math.random() < 0.22;
-            nextBlinkAt = now + (doubleBlink ? 240 : 2400 + Math.random() * 3200);
-          } else {
-            const closeAmt = Math.sin(bt * Math.PI);
-            target.eyeLOpen *= 1 - closeAmt;
-            target.eyeROpen *= 1 - closeAmt;
+        if (isTl && timelineTimeRefRef.current) {
+          const blinkMul = evaluateDeterministicBlink(
+            timelineTimeRefRef.current.current,
+            timelineSeedRef.current
+          );
+          target.eyeLOpen *= blinkMul;
+          target.eyeROpen *= blinkMul;
+        } else {
+          if (blinkStartAt < 0 && now >= nextBlinkAt) {
+            blinkStartAt = now;
+          }
+          if (blinkStartAt >= 0) {
+            const bt = (now - blinkStartAt) / blinkDuration;
+            if (bt >= 1) {
+              blinkStartAt = -1;
+              const doubleBlink = Math.random() < 0.22;
+              nextBlinkAt = now + (doubleBlink ? 240 : 2400 + Math.random() * 3200);
+            } else {
+              const closeAmt = Math.sin(bt * Math.PI);
+              target.eyeLOpen *= 1 - closeAmt;
+              target.eyeROpen *= 1 - closeAmt;
+            }
           }
         }
       }
@@ -925,14 +947,26 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       sp.fxBloom = (sp.fxBloom ?? 0) + ((target.fxBloom ?? 0) - (sp.fxBloom ?? 0)) * lerpFast;
       sp.squashStretch =
         (sp.squashStretch ?? 0) + ((target.squashStretch ?? 0) - (sp.squashStretch ?? 0)) * lerpFast;
+      sp.physicsMix =
+        (sp.physicsMix ?? 1) + ((target.physicsMix ?? 1) - (sp.physicsMix ?? 1)) * lerpFast;
 
       // Sample puppet overdub frame (captures mouse drag-look + XY pad + manual edits)
       if (isPuppetRecordingRef.current && onPuppetFrameSampleRef.current) {
         onPuppetFrameSampleRef.current(sp);
       }
 
-      // Advance spring-damper pendulum physics (always smooth 60fps even in Stepped 2s/3s mode)
-      stepPhysics(physicsRef.current, sp, dt, s.physicsEnabled);
+      // Advance spring-damper physics OR sample 0-GC Baked Physics Track in Timeline mode
+      const bakedTrack = isTl ? bakedPhysicsRefRef.current?.current ?? null : null;
+      if (bakedTrack && timelineTimeRefRef.current) {
+        sampleBakedPhysics(
+          bakedTrack,
+          timelineTimeRefRef.current.current,
+          physicsRef.current,
+          sp.physicsMix ?? 1
+        );
+      } else {
+        stepPhysics(physicsRef.current, sp, dt, s.physicsEnabled);
+      }
 
       // Quantize rendered pose/physics when Stepped Anime Timing (2s = 12fps / 3s = 8fps) is active
       const postFx = s.postFx;

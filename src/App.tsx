@@ -52,7 +52,11 @@ import {
   type UploadDraftRecord,
   type ViewerSettings,
 } from './types/rig';
-import { createInitialPhysicsState } from './engine/physics';
+import {
+  bakePhysicsTimeline,
+  createInitialPhysicsState,
+  type BakedPhysicsTrack,
+} from './engine/physics';
 import type { OnionSkinGhostPass } from './engine/live2dRenderer';
 import {
   DEFAULT_RIG_PARAMS,
@@ -397,6 +401,9 @@ export default function App() {
   const [batchShots, setBatchShots] = useState<BatchExportShot[]>([]);
   const [batchExportProgress, setBatchExportProgress] = useState<string | null>(null);
   const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null);
+  const bakedPhysicsRef = useRef<BakedPhysicsTrack | null>(null);
+  const [isPhysicsBaked, setIsPhysicsBaked] = useState(false);
+  const [videoToRigProgress, setVideoToRigProgress] = useState<string | null>(null);
   const timelinePinsRef = useRef<CustomRigPin[] | undefined>(undefined);
   const timelinePinsPoolRef = useRef<CustomRigPin[]>([]);
   const loadedAudioFileRef = useRef<File | null>(null);
@@ -1675,6 +1682,81 @@ export default function App() {
     const st = await checkFfmpegStatus();
     setFfmpegStatus(st);
   }, []);
+
+  const handleBakePhysics = useCallback(() => {
+    const proj = timelineProjectRef.current;
+    const base = getTimelineBase();
+    const t0 = performance.now();
+    const baked = bakePhysicsTimeline({
+      durationSec: proj.durationSec,
+      fps: 60,
+      enabled: settings.physicsEnabled,
+      warmUpLoop: seamlessLoopExport,
+      evaluateParamsAt: (tSec) => evaluateTimeline(proj, tSec, base),
+    });
+    bakedPhysicsRef.current = baked;
+    setIsPhysicsBaked(true);
+    const ms = Math.max(1, Math.round(performance.now() - t0));
+    showToast(`Đã Bake Vật lý (${baked.frameCount} frame trong ${ms}ms) — tua ngược Timeline mượt 100%!`);
+  }, [getTimelineBase, seamlessLoopExport, settings.physicsEnabled, showToast]);
+
+  const handleClearBakedPhysics = useCallback(() => {
+    bakedPhysicsRef.current = null;
+    setIsPhysicsBaked(false);
+    showToast('Đã tắt Bake Vật lý (quay về mô phỏng trực tiếp 60Hz).');
+  }, [showToast]);
+
+  const handleExtractVideoToRig = useCallback(
+    async (file: File) => {
+      if (videoToRigProgress) return;
+      setVideoToRigProgress('0%');
+      try {
+        // Strictly lazy-loaded on demand (0 startup bundle cost)
+        const v2r = await import('./utils/videoToRig');
+        const res = await v2r.extractMotionBlueprintFromVideo(file, (pct) => {
+          setVideoToRigProgress(`${pct}%`);
+        });
+        updateTimelineProject((prev) => ({
+          ...prev,
+          durationSec: Math.max(prev.durationSec, Math.min(30, Math.ceil(res.blueprint.durationSec * 2) / 2)),
+          tracks: [...prev.tracks, res.track],
+        }));
+        v2r.downloadMotionBlueprintJson(res.blueprint);
+        showToast(
+          `Video-to-Rig: trích ${res.sampledFrames} khung → ${res.blueprint.clips.length} clip ramp + đã lưu Motion Blueprint JSON!`
+        );
+      } catch (err: any) {
+        showToast(err?.message || 'Không thể trích xuất chuyển động từ video mẫu.');
+      } finally {
+        setVideoToRigProgress(null);
+      }
+    },
+    [showToast, updateTimelineProject, videoToRigProgress]
+  );
+
+  const handleImportMotionBlueprint = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const v2r = await import('./utils/videoToRig');
+        const bp = v2r.parseMotionBlueprintJson(text);
+        if (!bp) {
+          showToast('Tệp Motion Blueprint JSON không hợp lệ.');
+          return;
+        }
+        const track = v2r.createTrackFromBlueprint(bp);
+        updateTimelineProject((prev) => ({
+          ...prev,
+          durationSec: Math.max(prev.durationSec, Math.min(30, Math.ceil(bp.durationSec * 2) / 2)),
+          tracks: [...prev.tracks, track],
+        }));
+        showToast(`Đã nạp Motion Blueprint "${bp.name}" (${bp.clips.length} clip) lên Timeline!`);
+      } catch {
+        showToast('Không thể đọc tệp Motion Blueprint JSON.');
+      }
+    },
+    [showToast, updateTimelineProject]
+  );
 
   const handleRunBatchExport = useCallback(async () => {
     if (batchExportProgress) return;
@@ -3524,6 +3606,12 @@ onUpdatePartTint={handleUpdatePartTint}
                   batchExportProgress={batchExportProgress}
                   ffmpegStatus={ffmpegStatus}
                   onCheckFfmpegStatus={handleCheckFfmpegStatus}
+                  isPhysicsBaked={isPhysicsBaked}
+                  onBakePhysics={handleBakePhysics}
+                  onClearBakedPhysics={handleClearBakedPhysics}
+                  videoToRigProgress={videoToRigProgress}
+                  onExtractVideoToRig={handleExtractVideoToRig}
+                  onImportMotionBlueprint={handleImportMotionBlueprint}
                 />
               </div>
             </div>
@@ -3583,6 +3671,8 @@ onUpdatePartTint={handleUpdatePartTint}
               onionSkinGhostsRef={onionSkinGhostsRef}
               isPuppetRecording={isPuppetRecording}
               onPuppetFrameSample={handlePuppetFrameSample}
+              bakedPhysicsRef={bakedPhysicsRef}
+              timelineSeed={timelineProject.seed ?? 1337}
             />
 
             {/* Floating Live Recording Control Bar (pure UI overlay, never baked into exported video) */}
@@ -3877,6 +3967,12 @@ onUpdatePartTint={handleUpdatePartTint}
                 batchExportProgress={batchExportProgress}
                 ffmpegStatus={ffmpegStatus}
                 onCheckFfmpegStatus={handleCheckFfmpegStatus}
+                isPhysicsBaked={isPhysicsBaked}
+                onBakePhysics={handleBakePhysics}
+                onClearBakedPhysics={handleClearBakedPhysics}
+                videoToRigProgress={videoToRigProgress}
+                onExtractVideoToRig={handleExtractVideoToRig}
+                onImportMotionBlueprint={handleImportMotionBlueprint}
               />
             </div>
           )}

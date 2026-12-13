@@ -1763,6 +1763,17 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
                 warm
                 onChange={(v) => onParamChange('squashStretch', v)}
               />
+              <FaderRow
+                {...rowExtra('physicsMix')}
+                label="Physics Mix"
+                paramCode="PhysMix"
+                value={params.physicsMix ?? 1}
+                min={0}
+                max={1}
+                step={0.02}
+                warm
+                onChange={(v) => onParamChange('physicsMix', v)}
+              />
             </SectionCard>
           </>
         )}

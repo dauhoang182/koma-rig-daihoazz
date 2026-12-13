@@ -40,6 +40,7 @@ export const DEFAULT_RIG_PARAMS: RigParams = {
   fxImpact: 0,
   fxBloom: 0,
   squashStretch: 0,
+  physicsMix: 1,
 };
 
 export interface ExpressionPreset {
