@@ -1093,28 +1093,35 @@ export default function App() {
     showToast(`Đã tự rải ${popClips.length} clip Pop! theo sóng âm`);
   }, [audioTrack, showToast, timelineProject.durationSec, updateTimelineProject]);
 
-  // Custom Rig Pins CRUD
-  const handlePlaceRigPin = useCallback((x: number, y: number) => {
-    const newPin: CustomRigPin = {
-      id: uid('pin'),
-      name: `Pin ${(model.customPins?.length || 0) + 1}`,
-      x,
-      y,
-      radius: 0.14,
-      partIds: [],
-      dx: 0,
-      dy: 0,
-      rotDeg: 0,
-    };
-    setModel((m) => {
-      const next: AvatarModel = { ...m, customPins: [...(m.customPins || []), newPin] };
-      schedulePersistModelEdit(next);
-      return next;
-    });
-    setPlacingRigPin(false);
-    setShowRigPins(true);
-    setSelectedPinId(newPin.id);
-  }, [model.customPins?.length, schedulePersistModelEdit]);
+  // Custom Rig Pins CRUD (with pixel-accurate auto-binding to clicked part!)
+  const handlePlaceRigPin = useCallback(
+    (x: number, y: number, hitPart?: { id: string; name: string } | null) => {
+      const newPin: CustomRigPin = {
+        id: uid('pin'),
+        name: hitPart ? `${hitPart.name} Pin` : `Pin ${(model.customPins?.length || 0) + 1}`,
+        x,
+        y,
+        radius: 0.14,
+        partIds: hitPart ? [hitPart.id] : [],
+        dx: 0,
+        dy: 0,
+        rotDeg: 0,
+        spring: 0,
+      };
+      setModel((m) => {
+        const next: AvatarModel = { ...m, customPins: [...(m.customPins || []), newPin] };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+      setPlacingRigPin(false);
+      setShowRigPins(true);
+      setSelectedPinId(newPin.id);
+      if (hitPart) {
+        showToast(`Đã tự gắn Pin vào lớp "${hitPart.name}"`);
+      }
+    },
+    [model.customPins?.length, schedulePersistModelEdit, showToast]
+  );
 
   const handleUpdateRigPin = useCallback((pinId: string, patch: Partial<CustomRigPin>) => {
     setModel((m) => {
@@ -1348,6 +1355,20 @@ export default function App() {
     handleInsertPresetClips,
     updateTimelineProject,
   ]);
+
+  const handleUpdatePartTint = useCallback(
+    (partId: string, tint: string | undefined) => {
+      setModel((m) => {
+        const next: AvatarModel = {
+          ...m,
+          parts: m.parts.map((p) => (p.id === partId ? { ...p, tint } : p)),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
 
   const handleTogglePartVisible = useCallback(
     (partId: string) => {
@@ -2233,6 +2254,7 @@ export default function App() {
                   highlightedPartId={highlightedPartId}
                   hasApiKey={hasApiKey}
                   onTogglePartVisible={handleTogglePartVisible}
+onUpdatePartTint={handleUpdatePartTint}
                   onMovePartZ={handleMovePartZ}
                   onHighlightPart={setHighlightedPartId}
                   onRegeneratePart={handleRegeneratePart}
@@ -2256,6 +2278,7 @@ export default function App() {
               highlightedPartId={highlightedPartId}
               hasApiKey={hasApiKey}
               onTogglePartVisible={handleTogglePartVisible}
+onUpdatePartTint={handleUpdatePartTint}
               onMovePartZ={handleMovePartZ}
               onHighlightPart={setHighlightedPartId}
               onRegeneratePart={handleRegeneratePart}
@@ -2316,6 +2339,7 @@ export default function App() {
                       highlightedPartId={highlightedPartId}
                       hasApiKey={hasApiKey}
                       onTogglePartVisible={handleTogglePartVisible}
+onUpdatePartTint={handleUpdatePartTint}
                       onMovePartZ={handleMovePartZ}
                       onHighlightPart={setHighlightedPartId}
                       onRegeneratePart={handleRegeneratePart}
@@ -2878,6 +2902,7 @@ export default function App() {
               highlightedPartId={highlightedPartId}
               hasApiKey={hasApiKey}
               onTogglePartVisible={handleTogglePartVisible}
+onUpdatePartTint={handleUpdatePartTint}
               onMovePartZ={handleMovePartZ}
               onHighlightPart={setHighlightedPartId}
               onRegeneratePart={handleRegeneratePart}

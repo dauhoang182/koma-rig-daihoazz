@@ -68,7 +68,7 @@ interface Live2DStageProps {
   placingRigPin?: boolean;
   selectedPinId?: string | null;
   onSelectRigPin?: (pinId: string | null) => void;
-  onPlaceRigPin?: (x: number, y: number) => void;
+  onPlaceRigPin?: (x: number, y: number, hitPart?: { id: string; name: string } | null) => void;
   onUpdateRigPin?: (pinId: string, patch: Partial<CustomRigPin>) => void;
 }
 
@@ -893,7 +893,15 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             const topPx = rect.height * 0.5 + camera.panY * rect.height - artH * 0.5;
             const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left - leftPx) / Math.max(1, artW)));
             const ny = Math.max(0.02, Math.min(0.98, (e.clientY - rect.top - topPx) / Math.max(1, artH)));
-            onPlaceRigPin(Number(nx.toFixed(3)), Number(ny.toFixed(3)));
+            const hitPart =
+              rendererRef.current?.pickPartAt(
+                modelRef.current,
+                nx,
+                ny,
+                settingsRef.current.ultraMesh,
+                timelineVisRefRef.current?.current ?? null
+              ) ?? null;
+            onPlaceRigPin(Number(nx.toFixed(3)), Number(ny.toFixed(3)), hitPart);
           }}
           onPointerMove={(e) => {
             if (!draggingCustomPin || !onUpdateRigPin || !containerRef.current) return;

@@ -29,6 +29,7 @@ interface PartsLayerRailProps {
   highlightedPartId: string | null;
   hasApiKey: boolean;
   onTogglePartVisible: (partId: string) => void;
+  onUpdatePartTint?: (partId: string, tint: string | undefined) => void;
   onMovePartZ: (partId: string, dir: 'up' | 'down') => void;
   onHighlightPart: (partId: string | null) => void;
   onRegeneratePart: (part: RigPart) => Promise<void>;
@@ -48,6 +49,7 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   highlightedPartId,
   hasApiKey,
   onTogglePartVisible,
+  onUpdatePartTint,
   onMovePartZ,
   onHighlightPart,
   onRegeneratePart,
@@ -463,6 +465,26 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                         <RefreshCw className="w-3.5 h-3.5" />
                       )}
                     </button>
+                  )}
+                  {onUpdatePartTint && (
+                    <label
+                      title="Nhuộm màu bộ phận (nhấp chuột phải để reset về trắng)"
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        onUpdatePartTint(part.id, undefined);
+                      }}
+                      className="p-0.5 rounded hover:bg-white cursor-pointer flex items-center"
+                    >
+                      <input
+                        type="color"
+                        value={part.tint || '#ffffff'}
+                        onChange={(e) => {
+                          const v = e.target.value.toLowerCase();
+                          onUpdatePartTint(part.id, v === '#ffffff' ? undefined : v);
+                        }}
+                        className="w-3.5 h-3.5 rounded border border-[#D4CEC3] cursor-pointer bg-transparent p-0"
+                      />
+                    </label>
                   )}
                   <button
                     title={t('rail.downloadPng')}

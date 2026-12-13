@@ -8,6 +8,9 @@ interface LoadedPartGPU {
   imgWidth: number;
   imgHeight: number;
   bounds: RectNorm;
+  alphaMask: Uint8Array;
+  alphaW: number;
+  alphaH: number;
   cols: number;
   rows: number;
   uvs: Float32Array;
@@ -63,6 +66,7 @@ const FRAG_SRC = `
   uniform int u_useMask;
   uniform vec2 u_maskOffset;
   uniform float u_opacity;
+  uniform vec3 u_tint;
   uniform int u_mode; // 0 = textured part, 1 = wireframe overlay, 2 = cheek blush glow
   uniform vec4 u_color;
 
@@ -89,9 +93,17 @@ const FRAG_SRC = `
       finalAlpha *= smoothstep(0.05, 0.28, maskAlpha);
     }
     if (finalAlpha < 0.004) discard;
-    gl_FragColor = vec4(texColor.rgb, finalAlpha);
+    gl_FragColor = vec4(texColor.rgb * u_tint, finalAlpha);
   }
 `;
+
+function parseHexTint(hex?: string): [number, number, number] {
+  if (!hex || hex === '#ffffff' || hex === '#FFFFFF') return [1, 1, 1];
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return [1, 1, 1];
+  const n = parseInt(m[1], 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -259,7 +271,7 @@ function analyzePartTexture(
   img: HTMLImageElement,
   cols: number,
   rows: number
-): { bounds: RectNorm; activeCells: Uint8Array } {
+): { bounds: RectNorm; activeCells: Uint8Array; alphaMask: Uint8Array; alphaW: number; alphaH: number } {
   const sampleW = 192;
   const sampleH = Math.max(64, Math.round((img.height / Math.max(1, img.width)) * sampleW));
   const c = document.createElement('canvas');
@@ -270,11 +282,15 @@ function analyzePartTexture(
     return {
       bounds: { x: 0, y: 0, w: 1, h: 1 },
       activeCells: new Uint8Array(cols * rows).fill(1),
+      alphaMask: new Uint8Array(sampleW * sampleH),
+      alphaW: sampleW,
+      alphaH: sampleH,
     };
   }
   ctx.clearRect(0, 0, sampleW, sampleH);
   ctx.drawImage(img, 0, 0, sampleW, sampleH);
   const data = ctx.getImageData(0, 0, sampleW, sampleH).data;
+  const alphaMask = new Uint8Array(sampleW * sampleH);
 
   let minX = sampleW;
   let minY = sampleH;
@@ -284,7 +300,9 @@ function analyzePartTexture(
 
   for (let y = 0; y < sampleH; y++) {
     for (let x = 0; x < sampleW; x++) {
-      const a = data[(y * sampleW + x) * 4 + 3];
+      const idx = y * sampleW + x;
+      const a = data[idx * 4 + 3];
+      alphaMask[idx] = a;
       if (a > 12) {
         found = true;
         if (x < minX) minX = x;
@@ -299,6 +317,9 @@ function analyzePartTexture(
     return {
       bounds: { x: 0, y: 0, w: 1, h: 1 },
       activeCells: new Uint8Array(cols * rows),
+      alphaMask,
+      alphaW: sampleW,
+      alphaH: sampleH,
     };
   }
 
@@ -354,7 +375,7 @@ function analyzePartTexture(
     }
   }
 
-  return { bounds, activeCells };
+  return { bounds, activeCells, alphaMask, alphaW: sampleW, alphaH: sampleH };
 }
 
 export class Live2DWebGLRenderer {
@@ -369,6 +390,7 @@ export class Live2DWebGLRenderer {
   private uPan: WebGLUniformLocation | null;
   private uZoom: WebGLUniformLocation | null;
   private uOpacity: WebGLUniformLocation | null;
+  private uTint: WebGLUniformLocation | null;
   private uMode: WebGLUniformLocation | null;
   private uColor: WebGLUniformLocation | null;
   private uTex: WebGLUniformLocation | null;
@@ -420,6 +442,7 @@ export class Live2DWebGLRenderer {
     this.uPan = gl.getUniformLocation(program, 'u_pan');
     this.uZoom = gl.getUniformLocation(program, 'u_zoom');
     this.uOpacity = gl.getUniformLocation(program, 'u_opacity');
+    this.uTint = gl.getUniformLocation(program, 'u_tint');
     this.uMode = gl.getUniformLocation(program, 'u_mode');
     this.uColor = gl.getUniformLocation(program, 'u_color');
     this.uTex = gl.getUniformLocation(program, 'u_tex');
@@ -478,7 +501,7 @@ export class Live2DWebGLRenderer {
     const mult = ultraMesh ? 2 : 1;
     const cols = Math.max(4, Math.min(36, (part.meshCols || 14) * mult));
     const rows = Math.max(4, Math.min(36, (part.meshRows || 14) * mult));
-    const { bounds, activeCells } = analyzePartTexture(img, cols, rows);
+    const { bounds, activeCells, alphaMask, alphaW, alphaH } = analyzePartTexture(img, cols, rows);
 
     const numVerts = (cols + 1) * (rows + 1);
     const basePos = new Float32Array(numVerts * 2);
@@ -550,6 +573,9 @@ export class Live2DWebGLRenderer {
       imgWidth: img.naturalWidth || 864,
       imgHeight: img.naturalHeight || 1152,
       bounds,
+      alphaMask,
+      alphaW,
+      alphaH,
       cols,
       rows,
       uvs,
@@ -574,6 +600,46 @@ export class Live2DWebGLRenderer {
     gl.deleteBuffer(gpu.alphaBuffer);
     gl.deleteBuffer(gpu.triIndexBuffer);
     gl.deleteBuffer(gpu.lineIndexBuffer);
+  }
+
+  /**
+   * Pixel-accurate top-down hit-test against loaded part alpha masks.
+   * Used to auto-bind Custom Rig Pins to the exact part/strand clicked.
+   */
+  public pickPartAt(
+    model: AvatarModel,
+    nx: number,
+    ny: number,
+    ultraMesh = false,
+    visibilityOverrides?: Record<string, boolean> | null
+  ): { id: string; name: string } | null {
+    const densityTag = ultraMesh ? '2x' : '1x';
+    const topDown = [...model.parts].sort((a, b) => b.zIndex - a.zIndex);
+    for (const part of topDown) {
+      const vis =
+        visibilityOverrides && Object.prototype.hasOwnProperty.call(visibilityOverrides, part.id)
+          ? visibilityOverrides[part.id]
+          : part.visible;
+      if (!vis || part.opacity <= 0.01) continue;
+      const key = `${part.id}::${part.imageUrl}::${densityTag}`;
+      const gpu = this.partCache.get(key);
+      if (!gpu || gpu.alphaMask.length === 0) continue;
+      const cx = Math.max(0, Math.min(gpu.alphaW - 1, Math.round(nx * (gpu.alphaW - 1))));
+      const cy = Math.max(0, Math.min(gpu.alphaH - 1, Math.round(ny * (gpu.alphaH - 1))));
+      let maxA = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const py = Math.max(0, Math.min(gpu.alphaH - 1, cy + dy));
+        for (let dx = -1; dx <= 1; dx++) {
+          const px = Math.max(0, Math.min(gpu.alphaW - 1, cx + dx));
+          const a = gpu.alphaMask[py * gpu.alphaW + px];
+          if (a > maxA) maxA = a;
+        }
+      }
+      if (maxA > 24) {
+        return { id: part.id, name: part.name };
+      }
+    }
+    return null;
   }
 
   public resize(width: number, height: number, dpr: number): void {
@@ -638,6 +704,12 @@ export class Live2DWebGLRenderer {
     const headCage = buildHeadWarpCage(model.landmarks, ax, ay, 0.62);
 
     const sortedParts = [...model.parts].sort((a, b) => a.zIndex - b.zIndex);
+    const roleCounts: Partial<Record<RigPart['role'], number>> = {};
+    for (const p of sortedParts) {
+      if (isPartVis(p) && p.opacity > 0.005) {
+        roleCounts[p.role] = (roleCounts[p.role] || 0) + 1;
+      }
+    }
     let blushDrawn = false;
 
     for (const part of sortedParts) {
@@ -662,7 +734,8 @@ export class Live2DWebGLRenderer {
         physics,
         headCage,
         aspect,
-        options.customPins || model.customPins
+        options.customPins || model.customPins,
+        roleCounts[part.role] || 1
       );
       if (partOpacity <= 0.004) continue;
 
@@ -695,8 +768,10 @@ export class Live2DWebGLRenderer {
         gl.uniform2f(this.uMaskOffset, 0, 0);
       }
 
+      const [tr, tg, tb] = parseHexTint(part.tint);
       gl.uniform1i(this.uMode, 0);
       gl.uniform1f(this.uOpacity, partOpacity);
+      gl.uniform3f(this.uTint, tr, tg, tb);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.triIndexBuffer);
       gl.drawElements(gl.TRIANGLES, gpu.triIndices.length, gl.UNSIGNED_SHORT, 0);
 
@@ -737,7 +812,8 @@ export class Live2DWebGLRenderer {
     phys: PhysicsState,
     headCage: HeadWarpCage,
     aspect: number,
-    customPins?: CustomRigPin[]
+    customPins?: CustomRigPin[],
+    sameRoleCount = 1
   ): { opacity: number; maskOffset: [number, number] } {
     const base = gpu.basePos;
     const out = gpu.deformedPos;
@@ -774,22 +850,32 @@ export class Live2DWebGLRenderer {
         ? customPins
             .filter(
               (pin) =>
-                (Math.abs(pin.dx) > 0.0005 || Math.abs(pin.dy) > 0.0005 || Math.abs(pin.rotDeg) > 0.05) &&
+                (Math.abs(pin.dx) > 0.0005 ||
+                  Math.abs(pin.dy) > 0.0005 ||
+                  Math.abs(pin.rotDeg) > 0.05 ||
+                  (pin.spring ?? 0) > 0.01) &&
                 (pin.partIds.length === 0 || pin.partIds.includes(part.id))
             )
             .map((pin) => {
               const r = Math.max(0.03, pin.radius);
+              const sp = Math.max(0, Math.min(1, pin.spring ?? 0));
+              const spDx = sp > 0.01 ? (phys.accessory.angle * 0.032 + phys.bangs.angle * 0.014) * sp : 0;
+              const spDy =
+                sp > 0.01 ? (Math.abs(phys.accessory.angle) * -0.008 + phys.bounce.velY * 0.012) * sp : 0;
+              const spRot = sp > 0.01 ? phys.accessory.angle * 14.0 * sp : 0;
+              const rawDx = pin.dx + spDx;
+              const rawDy = pin.dy + spDy;
               // Clamp isotropic displacement to 0.85 * r (safely below Gaussian RBF fold limit r * sqrt(e) ≈ 1.65 * r)
               const maxDisp = r * 0.85;
-              const isoMag = Math.hypot(pin.dx * aspect, pin.dy);
+              const isoMag = Math.hypot(rawDx * aspect, rawDy);
               const scale = isoMag > maxDisp ? maxDisp / isoMag : 1;
               return {
                 x: pin.x,
                 y: pin.y,
                 invR2: 1 / (r * r),
-                dx: pin.dx * scale,
-                dy: pin.dy * scale,
-                rotDeg: pin.rotDeg,
+                dx: rawDx * scale,
+                dy: rawDy * scale,
+                rotDeg: pin.rotDeg + spRot,
               };
             })
         : [];
@@ -801,30 +887,68 @@ export class Live2DWebGLRenderer {
     const cosB = Math.cos(bodyZRad);
 
     let hairAngle = 0;
+    let hairVel = 0;
     let isSkirt = false;
     let isArm = false;
-    if (part.role === 'twin_tail_l' || part.role === 'sidelock_l') hairAngle = phys.hairL.angle;
-    else if (part.role === 'twin_tail_r' || part.role === 'sidelock_r') hairAngle = phys.hairR.angle;
-    else if (part.role === 'front_hair') hairAngle = phys.bangs.angle;
-    else if (part.role === 'back_hair') hairAngle = phys.backHair.angle;
-    else if (part.role === 'accessory') hairAngle = phys.accessory.angle;
-    else if (part.role === 'arm_l' || part.role === 'arm_r' || part.physicsGroup === 'arm_l' || part.physicsGroup === 'arm_r') {
+    if (part.role === 'twin_tail_l' || part.role === 'sidelock_l') {
+      hairAngle = phys.hairL.angle;
+      hairVel = phys.hairL.vel;
+    } else if (part.role === 'twin_tail_r' || part.role === 'sidelock_r') {
+      hairAngle = phys.hairR.angle;
+      hairVel = phys.hairR.vel;
+    } else if (part.role === 'front_hair') {
+      hairAngle = phys.bangs.angle;
+      hairVel = phys.bangs.vel;
+    } else if (part.role === 'back_hair') {
+      hairAngle = phys.backHair.angle;
+      hairVel = phys.backHair.vel;
+    } else if (part.role === 'accessory') {
+      hairAngle = phys.accessory.angle;
+      hairVel = phys.accessory.vel;
+    } else if (part.role === 'arm_l' || part.role === 'arm_r' || part.physicsGroup === 'arm_l' || part.physicsGroup === 'arm_r') {
       isArm = true;
       const sideSign = part.role === 'arm_l' || part.physicsGroup === 'arm_l' ? 1 : -1;
       hairAngle = (p.breath * 0.14 - bodyX * 0.22) * sideSign + phys.accessory.angle * 0.18;
     } else if (part.role === 'skirt_front') {
       hairAngle = phys.skirtFront.angle;
+      hairVel = phys.skirtFront.vel;
       isSkirt = true;
     } else if (part.role === 'skirt_back') {
       hairAngle = phys.skirtBack.angle;
+      hairVel = phys.skirtBack.vel;
       isSkirt = true;
     } else if (part.physicsGroup === 'hair_long') {
-      hairAngle = part.pivot.x < 0.5 ? phys.hairL.angle : phys.hairR.angle;
+      const src = part.pivot.x < 0.5 ? phys.hairL : phys.hairR;
+      hairAngle = src.angle;
+      hairVel = src.vel;
     } else if (part.physicsGroup === 'hair_front') {
       hairAngle = phys.bangs.angle;
+      hairVel = phys.bangs.vel;
     } else if (part.physicsGroup === 'accessory') {
       hairAngle = phys.accessory.angle;
+      hairVel = phys.accessory.vel;
     }
+
+    // Auto multi-strand physics differentiation & root pivot when 1 role is split into multiple clumps (e.g. 3 front_hair strands)
+    const isMultiStrand = sameRoleCount > 1 && !isArm && part.physicsWeight > 0.01;
+    const strandCenterX = gpu.bounds.x + gpu.bounds.w * 0.5;
+    const strandPhase = isMultiStrand ? strandCenterX * 7.3 + part.zIndex * 1.17 : 0;
+    if (isMultiStrand) {
+      const strandLightness = 1.0 + Math.max(-0.18, Math.min(0.32, (0.26 - gpu.bounds.w) * 1.25));
+      hairAngle = hairAngle * strandLightness + hairVel * 0.042 * Math.sin(strandPhase);
+    }
+    const pivotOutsideStrand =
+      isMultiStrand &&
+      (part.pivot.x < gpu.bounds.x - 0.05 ||
+        part.pivot.x > gpu.bounds.x + gpu.bounds.w + 0.05 ||
+        part.pivot.y < gpu.bounds.y - 0.06 ||
+        part.pivot.y > gpu.bounds.y + gpu.bounds.h + 0.06);
+    const effPivotX = pivotOutsideStrand ? strandCenterX : part.pivot.x;
+    const effPivotY = pivotOutsideStrand
+      ? part.anchorSide === 'bottom'
+        ? gpu.bounds.y + gpu.bounds.h * 0.92
+        : gpu.bounds.y + gpu.bounds.h * 0.08
+      : part.pivot.y;
 
     let layerOpacity = part.opacity;
     if (part.role === 'mouth') {
@@ -965,15 +1089,15 @@ export class Live2DWebGLRenderer {
         }
       }
 
-      // 2) Hair, Skirt, Arm & Accessory spring-damper pendulum bend (pinned strictly at part.pivot!)
+      // 2) Hair, Skirt, Arm & Accessory spring-damper pendulum bend (pinned strictly at effective pivot!)
       if (part.physicsWeight > 0.01 && (Math.abs(hairAngle) > 0.0001 || (isSkirt && p.wind > 0.04))) {
         const isUpwardAnchor = part.anchorSide === 'bottom';
         const dyRoot = isUpwardAnchor
-          ? Math.max(0, part.pivot.y - y)
-          : Math.max(0, y - part.pivot.y);
+          ? Math.max(0, effPivotY - y)
+          : Math.max(0, y - effPivotY);
         const span = isUpwardAnchor
-          ? Math.max(0.12, part.pivot.y - 0.04)
-          : Math.max(0.22, (isSkirt ? 0.94 : 0.85) - part.pivot.y);
+          ? Math.max(0.12, effPivotY - 0.04)
+          : Math.max(0.22, (isSkirt ? 0.94 : 0.85) - effPivotY);
         const tLen = Math.min(1.28, dyRoot / span);
         const bend = tLen * tLen;
 
@@ -983,8 +1107,8 @@ export class Live2DWebGLRenderer {
           const [arx, ary] = rotateIsotropic(
             x,
             y,
-            part.pivot.x,
-            part.pivot.y,
+            effPivotX,
+            effPivotY,
             Math.cos(armAng),
             Math.sin(armAng),
             aspect
@@ -992,8 +1116,8 @@ export class Live2DWebGLRenderer {
           x = arx;
           y = ary;
         } else if (isSkirt) {
-          const sideDist = x - part.pivot.x;
-          const phaseOff = part.role === 'skirt_back' ? 1.4 : 0.0;
+          const sideDist = x - effPivotX;
+          const phaseOff = (part.role === 'skirt_back' ? 1.4 : 0.0) + strandPhase;
           const hemWaveX =
             Math.sin(phys.windPhase * 2.1 + x * 11.0 + y * 5.0 + phaseOff) *
             (0.0045 + 0.009 * p.wind) *
@@ -1012,7 +1136,8 @@ export class Live2DWebGLRenderer {
               ? Math.sin(
                   phys.windPhase * 1.9 +
                     y * 9.0 +
-                    (part.role === 'twin_tail_r' || part.role === 'sidelock_r' ? 1.1 : 0)
+                    (part.role === 'twin_tail_r' || part.role === 'sidelock_r' ? 1.1 : 0) +
+                    strandPhase
                 ) *
                 0.0045 *
                 p.wind *
