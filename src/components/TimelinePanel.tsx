@@ -68,7 +68,13 @@ interface TimelinePanelProps {
   layoutMode: TimelineLayoutMode;
   isExpanded: boolean;
   playheadBarRef: React.RefObject<HTMLDivElement | null>;
-  onChangeProject: (updater: (prev: TimelineProject) => TimelineProject) => void;
+  timecodeTextRef?: React.RefObject<HTMLSpanElement | null>;
+  timelineScrollRef?: React.RefObject<HTMLDivElement | null>;
+  onChangeProject: (
+    updater: (prev: TimelineProject) => TimelineProject,
+    opts?: { recordHistory?: boolean }
+  ) => void;
+  onPushUndoSnapshot?: () => void;
   onSeek: (timeSec: number) => void;
   onTogglePlay: () => void;
   onToggleLoop: () => void;
@@ -119,32 +125,59 @@ const WaveformBar: React.FC<{ audio: LoadedAudioTrack; durationSec: number }> = 
   audio,
   durationSec,
 }) => {
+  const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    const wrap = wrapRef.current;
     const c = canvasRef.current;
-    if (!c) return;
-    const ctx = c.getContext('2d');
-    if (!ctx) return;
-    const w = c.width;
-    const h = c.height;
-    ctx.clearRect(0, 0, w, h);
+    if (!wrap || !c) return;
 
-    const peaks = audio.peaks;
-    const n = peaks.length;
-    const audioRatio = Math.min(1, audio.durationSec / Math.max(0.1, durationSec));
-    const drawW = w * audioRatio;
-    const mid = h * 0.5;
+    const draw = () => {
+      const rect = wrap.getBoundingClientRect();
+      const cssW = Math.max(1, Math.round(rect.width));
+      const cssH = Math.max(1, Math.round(rect.height));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (c.width !== targetW || c.height !== targetH) {
+        c.width = targetW;
+        c.height = targetH;
+      }
+      const ctx = c.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
 
-    ctx.fillStyle = 'rgba(37, 78, 219, 0.35)';
-    const barW = Math.max(1, drawW / n);
-    for (let i = 0; i < n; i++) {
-      const amp = Math.max(0.06, peaks[i]) * (h * 0.44);
-      ctx.fillRect(i * barW, mid - amp, Math.max(1, barW - 0.5), amp * 2);
-    }
+      const peaks = audio.peaks;
+      const n = peaks.length;
+      const safeDur = Math.max(0.1, durationSec);
+      const safeAudioDur = Math.max(0.01, audio.durationSec);
+      const visibleAudioSec = Math.min(safeAudioDur, safeDur);
+      const drawW = cssW * (visibleAudioSec / safeDur);
+      const visibleBins = Math.max(1, Math.min(n, Math.round(n * (visibleAudioSec / safeAudioDur))));
+      const mid = cssH * 0.5;
+
+      ctx.fillStyle = 'rgba(37, 78, 219, 0.38)';
+      const barStep = drawW / visibleBins;
+      const barW = Math.max(1, barStep - 0.6);
+      for (let i = 0; i < visibleBins; i++) {
+        const amp = Math.max(0.06, peaks[i]) * (cssH * 0.44);
+        ctx.fillRect(i * barStep, mid - amp, barW, amp * 2);
+      }
+    };
+
+    draw();
+    const ro = new ResizeObserver(draw);
+    ro.observe(wrap);
+    return () => ro.disconnect();
   }, [audio, durationSec]);
 
-  return <canvas ref={canvasRef} width={800} height={32} className="w-full h-full block pointer-events-none" />;
+  return (
+    <div ref={wrapRef} className="w-full h-full pointer-events-none">
+      <canvas ref={canvasRef} className="w-full h-full block" />
+    </div>
+  );
 };
 
 export const TimelinePanel: React.FC<TimelinePanelProps> = ({
@@ -164,7 +197,10 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   layoutMode,
   isExpanded,
   playheadBarRef,
+  timecodeTextRef,
+  timelineScrollRef,
   onChangeProject,
+  onPushUndoSnapshot,
   onSeek,
   onTogglePlay,
   onToggleLoop,
@@ -434,7 +470,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             return tr;
           }),
         };
-      });
+      }, { recordHistory: false });
 
       setSnapGuideSec(nextGuide);
     };
@@ -489,6 +525,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     e.stopPropagation();
     const rect = tracksAreaRef.current?.getBoundingClientRect();
     if (!rect) return;
+    onPushUndoSnapshot?.();
     onSelectClip(clip.id);
     setSelectedTrackId(trackId);
     if (mode === 'move') {
@@ -779,7 +816,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           </Tip>
 
           <div className="flex items-center gap-0.5 rounded-md border border-[#E4DFD5] bg-[#F5F2EB] px-1.5 py-0.5 font-mono-num text-[10.5px] text-[#1A1917]">
-            <span className="min-w-[34px]">{currentTime.toFixed(2)}s</span>
+            <span ref={timecodeTextRef} className="min-w-[36px]">
+              {currentTime.toFixed(2)}s
+            </span>
             <span className="text-[#9E978D]">/</span>
             <input
               type="number"
@@ -1300,7 +1339,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       <div className="flex-1 min-h-0 flex overflow-y-auto atelier-scroll">
         {/* Left Track Headers */}
         <div className="w-[116px] shrink-0 border-r border-[#E4DFD5] bg-[#F5F2EB]">
-          <div className="h-6 border-b border-[#E4DFD5] px-2 flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-[#8C867C]">
+          <div className="sticky top-0 z-20 h-6 border-b border-[#E4DFD5] bg-[#F5F2EB] px-2 flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-[#8C867C]">
             <span>Tracks</span>
             <Tip text="Thêm Track mới">
               <button
@@ -1362,16 +1401,16 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         </div>
 
         {/* Right Horizontally Zoomable Ruler + Lanes */}
-        <div className="flex-1 min-w-0 overflow-x-auto atelier-scroll bg-[#FCFBF8]">
+        <div ref={timelineScrollRef} className="flex-1 min-w-0 overflow-x-auto atelier-scroll bg-[#FCFBF8]">
           <div
             ref={tracksAreaRef}
             style={{ width: `${zoomLevel * 100}%` }}
             className="relative min-w-full"
           >
-            {/* Time Ruler */}
+            {/* Time Ruler (sticky so it never scrolls out of view vertically) */}
             <div
               onPointerDown={startScrub}
-              className="relative h-6 border-b border-[#E4DFD5] bg-[#F5F2EB]/70 cursor-ew-resize"
+              className="sticky top-0 z-20 h-6 border-b border-[#E4DFD5] bg-[#F5F2EB]/95 backdrop-blur-xs cursor-ew-resize"
             >
               {ticks.map((t) => {
                 const pct = (t / project.durationSec) * 100;

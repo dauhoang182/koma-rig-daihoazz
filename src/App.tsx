@@ -222,7 +222,25 @@ export default function App() {
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [isTimelineRecording, setIsTimelineRecording] = useState<boolean>(false);
   const [pngExportProgress, setPngExportProgress] = useState<string | null>(null);
-  const [exportFraming, setExportFraming] = useState<RecordingFramingMode>('full-stage');
+  const [exportFraming, setExportFraming] = useState<RecordingFramingMode>(() => {
+    try {
+      const saved = localStorage.getItem('komarig_tl_framing_v2') as RecordingFramingMode | null;
+      if (saved === 'tight' || saved === 'full-stage' || saved === 'timeline-union') return saved;
+    } catch {
+      // ignore
+    }
+    return 'full-stage';
+  });
+  const [isDesktopLg, setIsDesktopLg] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.matchMedia('(min-width: 1024px)').matches
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopLg(e.matches);
+    setIsDesktopLg(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const [snapSec, setSnapSec] = useState<number>(0.05);
   const [autoCreateClip, setAutoCreateClip] = useState<boolean>(true);
   const [audioTrack, setAudioTrack] = useState<LoadedAudioTrack | null>(null);
@@ -276,8 +294,16 @@ export default function App() {
   const audioTrackRef = useRef<LoadedAudioTrack | null>(null);
   audioTrackRef.current = audioTrack;
   const playheadBarRef = useRef<HTMLDivElement | null>(null);
+  const timecodeTextRef = useRef<HTMLSpanElement | null>(null);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const workspaceContainerRef = useRef<HTMLDivElement | null>(null);
   const splitterDragRef = useRef<{ kind: 'v' | 'h'; startPos: number; origVal: number } | null>(null);
+  const timelineLayoutRef = useRef<TimelineLayoutMode>(timelineLayout);
+  timelineLayoutRef.current = timelineLayout;
+  const timelineSplitPctRef = useRef<number>(timelineSplitPct);
+  timelineSplitPctRef.current = timelineSplitPct;
+  const timelineHeightPxRef = useRef<number>(timelineHeightPx);
+  timelineHeightPxRef.current = timelineHeightPx;
   const timelineTimeRef = useRef<number>(0);
   const timelineProjectRef = useRef<TimelineProject>(timelineProject);
   timelineProjectRef.current = timelineProject;
@@ -290,20 +316,33 @@ export default function App() {
   const paramsRef = useRef<RigParams>(params);
   paramsRef.current = params;
 
-  const updateTimelineProject = useCallback((updater: (prev: TimelineProject) => TimelineProject) => {
-    setTimelineProject((prev) => {
-      const next = updater(prev);
-      if (next === prev) return prev;
-      const now = performance.now();
-      if (now - lastUndoPushRef.current > 350) {
-        undoStackRef.current = [...undoStackRef.current.slice(-39), prev];
-        redoStackRef.current = [];
-        lastUndoPushRef.current = now;
-        setUndoRedoState({ canUndo: true, canRedo: false });
-      }
-      return next;
-    });
+  const pushTimelineUndoSnapshot = useCallback(() => {
+    undoStackRef.current = [...undoStackRef.current.slice(-39), timelineProjectRef.current];
+    redoStackRef.current = [];
+    lastUndoPushRef.current = performance.now();
+    setUndoRedoState({ canUndo: true, canRedo: false });
   }, []);
+
+  const updateTimelineProject = useCallback(
+    (updater: (prev: TimelineProject) => TimelineProject, opts?: { recordHistory?: boolean }) => {
+      const recordHistory = opts?.recordHistory !== false;
+      setTimelineProject((prev) => {
+        const next = updater(prev);
+        if (next === prev) return prev;
+        if (recordHistory) {
+          const now = performance.now();
+          if (now - lastUndoPushRef.current > 350) {
+            undoStackRef.current = [...undoStackRef.current.slice(-39), prev];
+            redoStackRef.current = [];
+            lastUndoPushRef.current = now;
+            setUndoRedoState({ canUndo: true, canRedo: false });
+          }
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   const handleTimelineUndo = useCallback(() => {
     const stack = undoStackRef.current;
@@ -369,9 +408,12 @@ export default function App() {
       const pct = (timelineTimeRef.current / Math.max(0.1, timelineProject.durationSec)) * 100;
       playheadBarRef.current.style.left = `${Math.max(0, Math.min(100, pct))}%`;
     }
+    if (timecodeTextRef.current) {
+      timecodeTextRef.current.textContent = `${timelineTimeRef.current.toFixed(2)}s`;
+    }
   }, [workspaceTab, timelineProject, timelineTime, params, getTimelineBase]);
 
-  // Smooth rAF-throttled Workspace Splitters (Vertical Left/Right + Horizontal Timeline Height)
+  // Smooth rAF-throttled Workspace Splitters (zero listener re-binding during drag)
   useEffect(() => {
     let rafId = 0;
     let latestE: PointerEvent | null = null;
@@ -383,13 +425,16 @@ export default function App() {
       if (d.kind === 'v' && workspaceContainerRef.current) {
         const rect = workspaceContainerRef.current.getBoundingClientRect();
         const deltaPct = ((e.clientX - d.startPos) / Math.max(1, rect.width)) * 100;
-        const signed = timelineLayout === 'portrait-left' ? -deltaPct : deltaPct;
+        const signed = timelineLayoutRef.current === 'portrait-left' ? -deltaPct : deltaPct;
         const next = Math.max(34, Math.min(72, d.origVal + signed));
-        setTimelineSplitPct(Number(next.toFixed(1)));
+        const rounded = Number(next.toFixed(1));
+        timelineSplitPctRef.current = rounded;
+        setTimelineSplitPct(rounded);
       } else if (d.kind === 'h') {
         const deltaY = d.startPos - e.clientY;
-        const next = Math.max(175, Math.min(560, d.origVal + deltaY));
-        setTimelineHeightPx(Math.round(next));
+        const next = Math.max(175, Math.min(560, Math.round(d.origVal + deltaY)));
+        timelineHeightPxRef.current = next;
+        setTimelineHeightPx(next);
       }
     };
     const onMove = (e: PointerEvent) => {
@@ -400,8 +445,8 @@ export default function App() {
     const onUp = () => {
       if (splitterDragRef.current) {
         try {
-          localStorage.setItem('komarig_tl_split_v2', String(timelineSplitPct));
-          localStorage.setItem('komarig_tl_height_v2', String(timelineHeightPx));
+          localStorage.setItem('komarig_tl_split_v2', String(timelineSplitPctRef.current));
+          localStorage.setItem('komarig_tl_height_v2', String(timelineHeightPxRef.current));
         } catch {
           // ignore
         }
@@ -416,7 +461,16 @@ export default function App() {
       window.removeEventListener('pointerup', onUp);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [timelineLayout, timelineSplitPct, timelineHeightPx]);
+  }, []);
+
+  const handleChangeExportFraming = useCallback((mode: RecordingFramingMode) => {
+    setExportFraming(mode);
+    try {
+      localStorage.setItem('komarig_tl_framing_v2', mode);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const handleChangeTimelineLayout = useCallback((mode: TimelineLayoutMode) => {
     setTimelineLayout(mode);
@@ -893,7 +947,6 @@ export default function App() {
     }
     let rafId = 0;
     let lastTs = performance.now();
-    let lastUiSync = lastTs;
 
     if (audioTrackRef.current && !isTimelineRecordingRef.current) {
       audioPlayerRef.current.start(audioTrackRef.current.buffer, timelineTimeRef.current, false);
@@ -931,13 +984,22 @@ export default function App() {
       evaluateTimeline(proj, nextT, getTimelineBase(), timelineParamsRef.current);
       timelineVisibilityRef.current = evaluateTimelineVisibility(proj, nextT);
 
+      const safeDur = Math.max(0.1, proj.durationSec);
+      const ratio = nextT / safeDur;
       if (playheadBarRef.current) {
-        playheadBarRef.current.style.left = `${(nextT / Math.max(0.1, proj.durationSec)) * 100}%`;
+        playheadBarRef.current.style.left = `${ratio * 100}%`;
       }
-
-      if (now - lastUiSync >= 50) {
-        lastUiSync = now;
-        setTimelineTime(nextT);
+      if (timecodeTextRef.current) {
+        timecodeTextRef.current.textContent = `${nextT.toFixed(2)}s`;
+      }
+      const scroller = timelineScrollRef.current;
+      if (scroller && scroller.scrollWidth > scroller.clientWidth + 4) {
+        const px = ratio * scroller.scrollWidth;
+        if (px > scroller.scrollLeft + scroller.clientWidth - 24) {
+          scroller.scrollLeft = Math.min(scroller.scrollWidth - scroller.clientWidth, px - scroller.clientWidth * 0.25);
+        } else if (px < scroller.scrollLeft + 8) {
+          scroller.scrollLeft = Math.max(0, px - 24);
+        }
       }
 
       rafId = requestAnimationFrame(step);
@@ -947,6 +1009,7 @@ export default function App() {
     return () => {
       cancelAnimationFrame(rafId);
       audioPlayerRef.current.stop();
+      setTimelineTime(timelineTimeRef.current);
     };
   }, [workspaceTab, timelinePlaying, getTimelineBase, finishTimelineRecording]);
 
@@ -959,6 +1022,9 @@ export default function App() {
     timelineVisibilityRef.current = evaluateTimelineVisibility(timelineProjectRef.current, clamped);
     if (playheadBarRef.current) {
       playheadBarRef.current.style.left = `${(clamped / Math.max(0.1, timelineProjectRef.current.durationSec)) * 100}%`;
+    }
+    if (timecodeTextRef.current) {
+      timecodeTextRef.current.textContent = `${clamped.toFixed(2)}s`;
     }
     if (timelinePlayingRef.current && !isTimelineRecordingRef.current && audioTrackRef.current) {
       audioPlayerRef.current.start(audioTrackRef.current.buffer, clamped, false);
@@ -1273,8 +1339,21 @@ export default function App() {
   useEffect(() => {
     if (workspaceTab !== 'timeline') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) return;
+      if (tag === 'INPUT') {
+        const inputType = (targetEl as HTMLInputElement).type;
+        if (
+          inputType !== 'range' &&
+          inputType !== 'checkbox' &&
+          inputType !== 'radio' &&
+          inputType !== 'color' &&
+          inputType !== 'button'
+        ) {
+          return;
+        }
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -2293,8 +2372,8 @@ onUpdatePartTint={handleUpdatePartTint}
             />
           ))}
 
-        {/* PORTRAIT SPLIT CONTROLS + TIMELINE DECK (Timeline tab in Portrait Right or Portrait Left) */}
-        {workspaceTab === 'timeline' && timelineLayout !== 'classic' && (
+        {/* PORTRAIT SPLIT CONTROLS + TIMELINE DECK (Timeline tab in Portrait Right or Portrait Left, lg+ only) */}
+        {workspaceTab === 'timeline' && timelineLayout !== 'classic' && isDesktopLg && (
           <>
             <div
               style={{ width: `${timelineSplitPct}%` }}
@@ -2399,12 +2478,15 @@ onUpdatePartTint={handleUpdatePartTint}
                   layoutMode={timelineLayout}
                   isExpanded={isTimelineExpanded}
                   playheadBarRef={playheadBarRef}
+                  timecodeTextRef={timecodeTextRef}
+                  timelineScrollRef={timelineScrollRef}
+                  onPushUndoSnapshot={pushTimelineUndoSnapshot}
                   onChangeProject={updateTimelineProject}
                   onSeek={handleTimelineSeek}
                   onTogglePlay={() => setTimelinePlaying((v) => !v)}
                   onToggleLoop={() => setTimelineLoop((v) => !v)}
                   onRecordTimeline={handleRecordTimeline}
-                  onChangeExportFraming={setExportFraming}
+                  onChangeExportFraming={handleChangeExportFraming}
                   onSelectClip={setSelectedClipId}
                   onUndo={handleTimelineUndo}
                   onRedo={handleTimelineRedo}
@@ -2452,7 +2534,7 @@ onUpdatePartTint={handleUpdatePartTint}
               highlightedPartId={highlightedPartId}
               resetCameraTrigger={resetCameraTrigger}
               onFpsUpdate={setFps}
-              onEffectiveParamsSample={setLiveParams}
+              onEffectiveParamsSample={workspaceTab === 'timeline' && timelinePlaying ? undefined : setLiveParams}
               onLandmarksChange={handleLandmarksChange}
               onMotionComplete={() => setActiveMotion(null)}
               timelineActive={workspaceTab === 'timeline'}
@@ -2686,11 +2768,11 @@ onUpdatePartTint={handleUpdatePartTint}
             )}
           </div>
 
-          {/* CLASSIC TIMELINE BOTTOM DOCK (when in Classic layout OR < lg viewport) */}
-          {workspaceTab === 'timeline' && (
+          {/* CLASSIC TIMELINE BOTTOM DOCK (when in Classic layout OR < lg viewport — never dual-mounted!) */}
+          {workspaceTab === 'timeline' && (timelineLayout === 'classic' || !isDesktopLg) && (
             <div
               style={{ height: isTimelineExpanded ? '55%' : `${timelineHeightPx}px` }}
-              className={`${timelineLayout === 'classic' ? 'flex' : 'flex lg:hidden'} shrink-0 min-h-[180px] flex-col overflow-hidden`}
+              className="flex shrink-0 min-h-[180px] flex-col overflow-hidden"
             >
               <TimelinePanel
                 project={timelineProject}
@@ -2709,12 +2791,15 @@ onUpdatePartTint={handleUpdatePartTint}
                 layoutMode={timelineLayout}
                 isExpanded={isTimelineExpanded}
                 playheadBarRef={playheadBarRef}
+                  timecodeTextRef={timecodeTextRef}
+                  timelineScrollRef={timelineScrollRef}
+                  onPushUndoSnapshot={pushTimelineUndoSnapshot}
                 onChangeProject={updateTimelineProject}
                 onSeek={handleTimelineSeek}
                 onTogglePlay={() => setTimelinePlaying((v) => !v)}
                 onToggleLoop={() => setTimelineLoop((v) => !v)}
                 onRecordTimeline={handleRecordTimeline}
-                onChangeExportFraming={setExportFraming}
+                onChangeExportFraming={handleChangeExportFraming}
                 onSelectClip={setSelectedClipId}
                 onUndo={handleTimelineUndo}
                 onRedo={handleTimelineRedo}
