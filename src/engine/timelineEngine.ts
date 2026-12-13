@@ -18,9 +18,11 @@ export interface TimelineClip {
   curve: ClipCurve;
   peakPos?: number; // 0.15..0.85 (default 0.5 for peak, 0.45 for bounce)
   holdAfter?: boolean; // for ramp curve (default true for V2 compat; false releases after endSec)
+  bezier?: [number, number, number, number]; // Optional cubic-Bezier [x1, y1, x2, y2] easing
   params: Partial<RigParams>;
   visibility?: Record<string, boolean>; // Optional part visibility override during [startSec..endSec]
   pinOffsets?: Record<string, PinOffsetOverride>; // Optional Custom Rig Pin offsets weighted by clip curve
+  zOverrides?: Record<string, number>; // Optional keyframable draw-order offset per partId
 }
 
 export interface TimelineMarker {
@@ -36,12 +38,15 @@ export interface TimelineWorkArea {
   enabled: boolean;
 }
 
+export type TrackBlendMode = 'replace' | 'additive' | 'multiply';
+
 export interface TimelineTrack {
   id: string;
   name: string;
   muted: boolean;
   solo?: boolean;
   locked?: boolean;
+  blendMode?: TrackBlendMode;
   color?: string;
   clips: TimelineClip[];
 }
@@ -110,6 +115,7 @@ export const PARAM_META: Record<keyof RigParams, ParamMeta> = {
   fxChromatic:     { key: 'fxChromatic',     short: 'ChromaFX',  min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
   fxImpact:        { key: 'fxImpact',        short: 'ImpactFX',  min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
   fxBloom:         { key: 'fxBloom',         short: 'BloomFX',   min: 0,     max: 1,    defaultVal: 0,    mode: 'max' },
+  squashStretch:   { key: 'squashStretch',   short: 'Squash',    min: -1,    max: 1,    defaultVal: 0,    mode: 'add' },
 };
 
 const ALL_PARAM_KEYS = Object.keys(PARAM_META) as Array<keyof RigParams>;
@@ -128,13 +134,62 @@ function easeOutBack(t: number): number {
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 }
 
+export const BEZIER_PRESETS = {
+  linear: [0, 0, 1, 1] as [number, number, number, number],
+  easeInOut: [0.42, 0, 0.58, 1] as [number, number, number, number],
+  snapOut: [0.16, 1, 0.3, 1] as [number, number, number, number],
+  overshoot: [0.34, 1.56, 0.64, 1] as [number, number, number, number],
+  anticipate: [0.36, -0.45, 0.66, 1] as [number, number, number, number],
+} as const;
+
+/**
+ * Fast 0-GC cubic-Bezier evaluation y(t(u)) via 4-iteration Newton-Raphson.
+ * Input u is clamped to [0, 1]; output y is unclamped to support anticipation (<0) and overshoot (>1).
+ */
+export function evalCubicBezierY(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  u: number
+): number {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+
+  const cx = 3 * x1;
+  const bx = 3 * (x2 - x1) - cx;
+  const ax = 1 - cx - bx;
+
+  let t = u;
+  for (let i = 0; i < 4; i++) {
+    const x = ((ax * t + bx) * t + cx) * t - u;
+    const dx = (3 * ax * t + 2 * bx) * t + cx;
+    if (Math.abs(dx) > 1e-5) {
+      t -= x / dx;
+    } else {
+      t -= x * 0.5;
+    }
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+  }
+
+  const cy = 3 * y1;
+  const by = 3 * (y2 - y1) - cy;
+  const ay = 1 - cy - by;
+  return ((ay * t + by) * t + cy) * t;
+}
+
 export function evaluateClipWeight(clip: TimelineClip, timeSec: number): number {
   const dur = Math.max(0.02, clip.endSec - clip.startSec);
   if (timeSec < clip.startSec) return 0;
 
   if (clip.curve === 'ramp') {
     if (timeSec >= clip.endSec) return clip.holdAfter === false ? 0 : 1;
-    return easeInOutCubic((timeSec - clip.startSec) / dur);
+    const uRamp = (timeSec - clip.startSec) / dur;
+    if (clip.bezier) {
+      return evalCubicBezierY(clip.bezier[0], clip.bezier[1], clip.bezier[2], clip.bezier[3], uRamp);
+    }
+    return easeInOutCubic(uRamp);
   }
 
   if (clip.curve === 'hold') {
@@ -146,6 +201,12 @@ export function evaluateClipWeight(clip: TimelineClip, timeSec: number): number 
 
   if (clip.curve === 'peak') {
     const p = clamp(clip.peakPos ?? 0.5, 0.15, 0.85);
+    if (clip.bezier) {
+      const bz = clip.bezier;
+      return u <= p
+        ? evalCubicBezierY(bz[0], bz[1], bz[2], bz[3], u / p)
+        : 1 - evalCubicBezierY(bz[0], bz[1], bz[2], bz[3], (u - p) / (1 - p));
+    }
     return u <= p
       ? Math.sin((u / p) * (Math.PI * 0.5))
       : Math.cos(((u - p) / (1 - p)) * (Math.PI * 0.5));
@@ -153,9 +214,31 @@ export function evaluateClipWeight(clip: TimelineClip, timeSec: number): number 
 
   const apex = clamp(clip.peakPos ?? 0.45, 0.15, 0.85);
   if (u < apex) {
+    if (clip.bezier) {
+      return evalCubicBezierY(
+        clip.bezier[0],
+        clip.bezier[1],
+        clip.bezier[2],
+        clip.bezier[3],
+        u / apex
+      );
+    }
     return easeOutBack(u / apex);
   }
   const decay = (u - apex) / (1 - apex);
+  if (clip.bezier) {
+    return Math.max(
+      0,
+      1 -
+        evalCubicBezierY(
+          clip.bezier[0],
+          clip.bezier[1],
+          clip.bezier[2],
+          clip.bezier[3],
+          decay
+        )
+    );
+  }
   return Math.max(0, 1 - easeInOutCubic(decay));
 }
 
@@ -203,15 +286,47 @@ export function evaluateTimeline(
     const track = project.tracks[ti];
     if (hasSolo ? !track.solo : track.muted) continue;
 
+    const blendMode = track.blendMode ?? 'replace';
     const clips = track.clips;
     for (let ci = 0; ci < clips.length; ci++) {
       const clip = clips[ci];
-      const w = evaluateClipWeight(clip, timeSec);
-      if (w <= 0.0005) continue;
+      let w = evaluateClipWeight(clip, timeSec);
+      if (w <= 0.0005 && !clip.bezier) continue;
+      if (Math.abs(w) <= 0.0005) continue;
 
-      const entries = Object.keys(clip.params) as Array<keyof RigParams>;
-      for (let ei = 0; ei < entries.length; ei++) {
-        const key = entries[ei];
+      // Auto-crossfade when 2 clips on the SAME track overlap at timeSec
+      if (timeSec >= clip.startSec && timeSec <= clip.endSec) {
+        for (let cj = 0; cj < clips.length; cj++) {
+          if (cj === ci) continue;
+          const other = clips[cj];
+          if (timeSec < other.startSec || timeSec > other.endSec) continue;
+
+          const clipIsOutgoing =
+            clip.startSec < other.startSec ||
+            (clip.startSec === other.startSec && ci < cj);
+          if (clipIsOutgoing && clip.endSec > other.startSec) {
+            const xf = clamp(
+              (timeSec - other.startSec) / Math.max(0.01, clip.endSec - other.startSec),
+              0,
+              1
+            );
+            const s = xf * xf * (3 - 2 * xf);
+            w *= 1 - s;
+          } else if (!clipIsOutgoing && other.endSec > clip.startSec) {
+            const xf = clamp(
+              (timeSec - clip.startSec) / Math.max(0.01, other.endSec - clip.startSec),
+              0,
+              1
+            );
+            const s = xf * xf * (3 - 2 * xf);
+            w *= s;
+          }
+        }
+        if (Math.abs(w) <= 0.0005) continue;
+      }
+
+      for (const k in clip.params) {
+        const key = k as keyof RigParams;
         const clipVal = clip.params[key];
         if (clipVal === undefined) continue;
         const meta = PARAM_META[key];
@@ -219,8 +334,17 @@ export function evaluateTimeline(
         const cur = out[key] ?? meta.defaultVal;
         const base = baseParams[key] ?? meta.defaultVal;
 
-        if (clip.curve === 'ramp' || clip.curve === 'hold') {
-          out[key] = clamp(cur + (clipVal - cur) * Math.min(1, w), meta.min, meta.max);
+        if (blendMode === 'additive') {
+          out[key] = clamp(cur + (clipVal - meta.defaultVal) * w, meta.min, meta.max);
+        } else if (blendMode === 'multiply') {
+          if (meta.defaultVal === 0) {
+            out[key] = clamp(cur * (1 + clipVal * w), meta.min, meta.max);
+          } else {
+            out[key] = clamp(cur * (1 + (clipVal - 1) * w), meta.min, meta.max);
+          }
+        } else if (clip.curve === 'ramp' || clip.curve === 'hold') {
+          const rw = clip.bezier ? w : Math.min(1, w);
+          out[key] = clamp(cur + (clipVal - cur) * rw, meta.min, meta.max);
         } else {
           if (meta.mode === 'add') {
             out[key] = clamp(cur + (clipVal - base) * w, meta.min, meta.max);
@@ -239,6 +363,39 @@ export function evaluateTimeline(
   }
 
   return out;
+}
+
+export function evaluateTimelineZOverrides(
+  project: TimelineProject,
+  timeSec: number
+): Record<string, number> | null {
+  let hasSolo = false;
+  for (let ti = 0; ti < project.tracks.length; ti++) {
+    if (project.tracks[ti].solo) {
+      hasSolo = true;
+      break;
+    }
+  }
+
+  let overrides: Record<string, number> | null = null;
+  for (let ti = 0; ti < project.tracks.length; ti++) {
+    const track = project.tracks[ti];
+    if (hasSolo ? !track.solo : track.muted) continue;
+    const clips = track.clips;
+    for (let ci = 0; ci < clips.length; ci++) {
+      const clip = clips[ci];
+      if (!clip.zOverrides) continue;
+      if (evaluateClipWeight(clip, timeSec) <= 0.0005) continue;
+      if (!overrides) overrides = {};
+      for (const partId in clip.zOverrides) {
+        const zOff = clip.zOverrides[partId];
+        if (zOff !== undefined) {
+          overrides[partId] = (overrides[partId] ?? 0) + zOff;
+        }
+      }
+    }
+  }
+  return overrides;
 }
 
 export function evaluateTimelineVisibility(
@@ -387,16 +544,20 @@ export function splitClipAtTime(clip: TimelineClip, splitSec: number): [Timeline
     ...clip,
     endSec: s,
     params: { ...clip.params },
+    ...(clip.bezier ? { bezier: [...clip.bezier] as [number, number, number, number] } : {}),
     ...(clip.visibility ? { visibility: { ...clip.visibility } } : {}),
     ...(clip.pinOffsets ? { pinOffsets: clonePinOffsets(clip.pinOffsets) } : {}),
+    ...(clip.zOverrides ? { zOverrides: { ...clip.zOverrides } } : {}),
   };
   const right: TimelineClip = {
     ...clip,
     id: uid('clip'),
     startSec: s,
     params: { ...clip.params },
+    ...(clip.bezier ? { bezier: [...clip.bezier] as [number, number, number, number] } : {}),
     ...(clip.visibility ? { visibility: { ...clip.visibility } } : {}),
     ...(clip.pinOffsets ? { pinOffsets: clonePinOffsets(clip.pinOffsets) } : {}),
+    ...(clip.zOverrides ? { zOverrides: { ...clip.zOverrides } } : {}),
   };
   return [left, right];
 }

@@ -779,6 +779,7 @@ export async function exportPngSequenceZip(
     transparent: boolean;
     fps: number;
     durationSec: number;
+    startSec?: number;
     framing?: RecordingFramingMode;
     resolution?: ExportResolutionPreset;
     seamlessLoop?: boolean;
@@ -789,7 +790,10 @@ export async function exportPngSequenceZip(
 ): Promise<{ blob: Blob; frameCount: number; width: number; height: number }> {
   const fps = Math.max(15, Math.min(60, options.fps));
   const dt = 1 / fps;
-  const totalFrames = Math.max(1, Math.round(options.durationSec * fps));
+  const rangeStart = Math.max(0, options.startSec ?? 0);
+  const rangeEnd = Math.max(rangeStart + dt, options.durationSec);
+  const span = rangeEnd - rangeStart;
+  const totalFrames = Math.max(1, Math.round(span * fps));
 
   const layout = resolveOfflineLayout(
     webglCanvas,
@@ -817,7 +821,7 @@ export async function exportPngSequenceZip(
   const folder = zip.folder('frames')!;
 
   for (let i = 0; i < totalFrames; i++) {
-    const t = Math.min(options.durationSec, i * dt);
+    const t = Math.min(rangeEnd, rangeStart + i * dt);
     options.renderAtTime(t, dt);
     ctx.clearRect(0, 0, layout.outW, layout.outH);
     if (backdrop) ctx.drawImage(backdrop, 0, 0);
@@ -865,6 +869,7 @@ export async function exportPngSequenceToDirectory(
     transparent: boolean;
     fps: number;
     durationSec: number;
+    startSec?: number;
     framing?: RecordingFramingMode;
     resolution?: ExportResolutionPreset;
     seamlessLoop?: boolean;
@@ -904,7 +909,9 @@ export async function exportPngSequenceToDirectory(
 
   const fps = Math.max(15, Math.min(60, options.fps));
   const dt = 1 / fps;
-  const totalFrames = Math.max(1, Math.round(options.durationSec * fps));
+  const rangeStart = Math.max(0, options.startSec ?? 0);
+  const rangeEnd = Math.max(rangeStart + dt, options.durationSec);
+  const totalFrames = Math.max(1, Math.round((rangeEnd - rangeStart) * fps));
 
   const layout = resolveOfflineLayout(
     webglCanvas,
@@ -929,7 +936,7 @@ export async function exportPngSequenceToDirectory(
     : createStyledBackdropCanvas(layout.outW, layout.outH, background);
 
   for (let i = 0; i < totalFrames; i++) {
-    const t = Math.min(options.durationSec, i * dt);
+    const t = Math.min(rangeEnd, rangeStart + i * dt);
     options.renderAtTime(t, dt);
     ctx.clearRect(0, 0, layout.outW, layout.outH);
     if (backdrop) ctx.drawImage(backdrop, 0, 0);
@@ -963,4 +970,85 @@ export async function exportPngSequenceToDirectory(
   }
 
   return { dirName: `${rootDir.name}/${subName}`, frameCount: totalFrames, width: layout.outW, height: layout.outH };
+}
+
+/**
+ * Renders a deterministic PNG Blob array for a [startSec, endSec] range (used by Local FFmpeg Bridge
+ * for ProRes 4444 / MP4 H.264 with transparent fallback to PNG Sequence ZIP).
+ */
+export async function renderPngFramesBatch(
+  webglCanvas: HTMLCanvasElement,
+  model: AvatarModel,
+  camera: CameraTransform,
+  background: StageBackground,
+  options: {
+    transparent: boolean;
+    fps: number;
+    startSec: number;
+    endSec: number;
+    framing?: RecordingFramingMode;
+    resolution?: ExportResolutionPreset;
+    seamlessLoop?: boolean;
+    renderAtTime: (timeSec: number, dt: number) => void;
+    resetBeforeRender?: () => void;
+    onProgress?: (frame: number, total: number) => void;
+  }
+): Promise<{ blobs: Blob[]; width: number; height: number }> {
+  const fps = Math.max(15, Math.min(60, options.fps));
+  const dt = 1 / fps;
+  const rangeStart = Math.max(0, options.startSec);
+  const rangeEnd = Math.max(rangeStart + dt, options.endSec);
+  const totalFrames = Math.max(1, Math.round((rangeEnd - rangeStart) * fps));
+
+  const layout = resolveOfflineLayout(
+    webglCanvas,
+    model,
+    camera,
+    options.framing,
+    rangeEnd,
+    options.renderAtTime,
+    options.resetBeforeRender,
+    options.resolution
+  );
+  if (options.seamlessLoop) {
+    runSeamlessLoopWarmUp(rangeEnd, fps, options.renderAtTime, options.resetBeforeRender);
+  }
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = layout.outW;
+  outCanvas.height = layout.outH;
+  const ctx = outCanvas.getContext('2d');
+  if (!ctx) throw new Error('Unable to initialize PNG batch canvas');
+  const backdrop = options.transparent
+    ? null
+    : createStyledBackdropCanvas(layout.outW, layout.outH, background);
+
+  const blobs: Blob[] = [];
+  for (let i = 0; i < totalFrames; i++) {
+    const t = Math.min(rangeEnd, rangeStart + i * dt);
+    options.renderAtTime(t, dt);
+    ctx.clearRect(0, 0, layout.outW, layout.outH);
+    if (backdrop) ctx.drawImage(backdrop, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      webglCanvas,
+      layout.crop.sx,
+      layout.crop.sy,
+      layout.crop.sw,
+      layout.crop.sh,
+      0,
+      0,
+      layout.outW,
+      layout.outH
+    );
+    const pngBlob = await new Promise<Blob>((resolve, reject) => {
+      outCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+    });
+    blobs.push(pngBlob);
+    options.onProgress?.(i + 1, totalFrames);
+    if (i % 8 === 7) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  return { blobs, width: layout.outW, height: layout.outH };
 }

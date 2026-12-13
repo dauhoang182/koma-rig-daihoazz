@@ -43,20 +43,27 @@ import {
   MoreHorizontal,
   Radio,
   Activity,
+  ShieldCheck,
+  Clapperboard,
+  Layers,
 } from 'lucide-react';
-import type { CustomRigPin, RigParams, RigPart } from '../types/rig';
+import type { BatchExportShot, CustomRigPin, RigParams, RigPart, SocketSticker } from '../types/rig';
 import type { PuppetPrecision } from '../utils/puppetRecorder';
+import type { LintReport } from '../utils/animationLinter';
+import type { FfmpegStatus } from '../utils/ffmpegBridge';
 import {
   supportsDirectoryExport,
   type ExportResolutionPreset,
   type RecordingFramingMode,
 } from '../utils/stageRecorder';
 import {
+  BEZIER_PRESETS,
   type ClipCurve,
   type PinOffsetOverride,
   type TimelineClip,
   type TimelineMarker,
   type TimelineProject,
+  type TrackBlendMode,
   PARAM_META,
   createEmptyClip,
   createPopClip,
@@ -93,6 +100,7 @@ interface TimelinePanelProps {
   selectedClipId: string | null;
   selectedTrackId?: string;
   parts?: RigPart[];
+  stickers?: SocketSticker[];
   customPins?: CustomRigPin[];
   seamlessLoopExport?: boolean;
   onToggleSeamlessLoopExport?: () => void;
@@ -136,6 +144,15 @@ interface TimelinePanelProps {
   onChangePuppetPrecision?: (p: PuppetPrecision) => void;
   onTogglePuppetRecord?: () => void;
   onMultiBandAudioReactive?: () => void;
+  lintReport?: LintReport | null;
+  onRunLinter?: () => void;
+  onClearLintReport?: () => void;
+  batchShots?: BatchExportShot[];
+  onChangeBatchShots?: (next: BatchExportShot[]) => void;
+  onRunBatchExport?: () => void;
+  batchExportProgress?: string | null;
+  ffmpegStatus?: FfmpegStatus | null;
+  onCheckFfmpegStatus?: () => void;
 }
 
 const CURVE_OPTIONS: Array<{ id: ClipCurve; label: string; hint: string }> = [
@@ -144,6 +161,33 @@ const CURVE_OPTIONS: Array<{ id: ClipCurve; label: string; hint: string }> = [
   { id: 'bounce', label: 'Bounce', hint: 'Bật nảy vượt đỉnh' },
   { id: 'hold', label: 'Hold', hint: 'Giữ cứng' },
 ];
+
+const BEZIER_PRESET_OPTIONS: Array<{
+  id: keyof typeof BEZIER_PRESETS;
+  label: string;
+  tuple: [number, number, number, number];
+}> = [
+  { id: 'linear', label: 'Tuyến tính (Linear)', tuple: BEZIER_PRESETS.linear },
+  { id: 'easeInOut', label: 'Mượt (Ease)', tuple: BEZIER_PRESETS.easeInOut },
+  { id: 'snapOut', label: 'Bật nhanh (Snap)', tuple: BEZIER_PRESETS.snapOut },
+  { id: 'overshoot', label: 'Bật lố (Overshoot)', tuple: BEZIER_PRESETS.overshoot },
+  { id: 'anticipate', label: 'Lấy đà (Anticipate)', tuple: BEZIER_PRESETS.anticipate },
+];
+
+function matchBezierPresetKey(bezier?: [number, number, number, number]): keyof typeof BEZIER_PRESETS | '' {
+  if (!bezier) return '';
+  for (const opt of BEZIER_PRESET_OPTIONS) {
+    if (
+      Math.abs(bezier[0] - opt.tuple[0]) < 0.001 &&
+      Math.abs(bezier[1] - opt.tuple[1]) < 0.001 &&
+      Math.abs(bezier[2] - opt.tuple[2]) < 0.001 &&
+      Math.abs(bezier[3] - opt.tuple[3]) < 0.001
+    ) {
+      return opt.id;
+    }
+  }
+  return '';
+}
 
 const CURVE_SVG_PATH: Record<ClipCurve, string> = {
   peak: 'M 0 22 Q 25 22 50 3 Q 75 22 100 22',
@@ -240,6 +284,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   selectedClipId,
   selectedTrackId: controlledTrackId,
   parts,
+  stickers,
   customPins,
   seamlessLoopExport,
   onToggleSeamlessLoopExport,
@@ -280,6 +325,15 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onChangePuppetPrecision,
   onTogglePuppetRecord,
   onMultiBandAudioReactive,
+  lintReport,
+  onRunLinter,
+  onClearLintReport,
+  batchShots = [],
+  onChangeBatchShots,
+  onRunBatchExport,
+  batchExportProgress,
+  ffmpegStatus,
+  onCheckFfmpegStatus,
 }) => {
   const tracksAreaRef = useRef<HTMLDivElement>(null);
   const lanesContainerRef = useRef<HTMLDivElement>(null);
@@ -336,8 +390,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const [clipVisPinPos, setClipVisPinPos] = useState<{ left: number; top: number; openBelow: boolean } | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [morePos, setMorePos] = useState<{ left: number; top: number; openBelow: boolean } | null>(null);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchModalPos, setBatchModalPos] = useState<{ left: number; top: number; openBelow: boolean } | null>(null);
   const [inspectorVisPartId, setInspectorVisPartId] = useState<string>('');
   const [inspectorPinId, setInspectorPinId] = useState<string>('');
+  const [inspectorZPartId, setInspectorZPartId] = useState<string>('');
+  const [inspectorZOffset, setInspectorZOffset] = useState<number>(20);
   const exportBtnRef = useRef<HTMLDivElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const helpBtnRef = useRef<HTMLButtonElement>(null);
@@ -348,6 +406,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const clipVisPinMenuRef = useRef<HTMLDivElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const batchModalRef = useRef<HTMLDivElement>(null);
 
   const computePopoverPos = useCallback(
     (el: HTMLElement | null, width: number, estHeight: number, align: 'right' | 'left' = 'right') => {
@@ -363,21 +422,30 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   );
 
   useEffect(() => {
-    if (!parts || parts.length === 0) {
+    const visIds = [
+      ...(parts ?? []).map((p) => p.id),
+      ...(stickers ?? []).map((s) => s.id),
+    ];
+    if (visIds.length === 0) {
       setVisPartId('');
       setInspectorVisPartId('');
-      return;
+    } else {
+      setVisPartId((prev) => (visIds.includes(prev) ? prev : visIds[0]));
+      setInspectorVisPartId((prev) => (visIds.includes(prev) ? prev : visIds[0]));
     }
-    setVisPartId((prev) => (parts.some((p) => p.id === prev) ? prev : parts[0].id));
-    setInspectorVisPartId((prev) => (parts.some((p) => p.id === prev) ? prev : parts[0].id));
-  }, [parts]);
+    if (!parts || parts.length === 0) {
+      setInspectorZPartId('');
+    } else {
+      setInspectorZPartId((prev) => (parts.some((p) => p.id === prev) ? prev : parts[0].id));
+    }
+  }, [parts, stickers]);
 
   useEffect(() => {
     if (!selectedClipId) setClipVisPinOpen(false);
   }, [selectedClipId]);
 
   useEffect(() => {
-    if (!exportMenuOpen && !helpOpen && !visMenuOpen && !clipVisPinOpen && !moreMenuOpen) return;
+    if (!exportMenuOpen && !helpOpen && !visMenuOpen && !clipVisPinOpen && !moreMenuOpen && !batchModalOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (
@@ -420,6 +488,14 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       ) {
         setMoreMenuOpen(false);
       }
+      if (
+        batchModalOpen &&
+        target &&
+        !moreBtnRef.current?.contains(target) &&
+        !batchModalRef.current?.contains(target)
+      ) {
+        setBatchModalOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -428,6 +504,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         setVisMenuOpen(false);
         setClipVisPinOpen(false);
         setMoreMenuOpen(false);
+        setBatchModalOpen(false);
       }
     };
     const onResize = () => {
@@ -436,6 +513,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       setVisMenuOpen(false);
       setClipVisPinOpen(false);
       setMoreMenuOpen(false);
+      setBatchModalOpen(false);
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown);
@@ -445,7 +523,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onResize);
     };
-  }, [exportMenuOpen, helpOpen, visMenuOpen, clipVisPinOpen, moreMenuOpen]);
+  }, [exportMenuOpen, helpOpen, visMenuOpen, clipVisPinOpen, moreMenuOpen, batchModalOpen]);
 
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -1448,15 +1526,22 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       startSec: Number(Math.max(0, nextStart).toFixed(2)),
       endSec: Number(Math.min(project.durationSec, Math.max(0, nextStart) + len).toFixed(2)),
       params: { ...selectedClip.params },
+      ...(selectedClip.bezier ? { bezier: [...selectedClip.bezier] as [number, number, number, number] } : {}),
       ...(selectedClip.visibility ? { visibility: { ...selectedClip.visibility } } : {}),
       ...(selectedClip.pinOffsets ? { pinOffsets: clonePinOffsets(selectedClip.pinOffsets) } : {}),
+      ...(selectedClip.zOverrides ? { zOverrides: { ...selectedClip.zOverrides } } : {}),
     };
     addClipToTrack(copy, selectedClipTrackId);
   };
 
+  const visibilityTargets = [
+    ...(parts ?? []).map((p) => ({ id: p.id, name: p.name })),
+    ...(stickers ?? []).map((s) => ({ id: s.id, name: `[Sticker] ${s.name}` })),
+  ];
+
   const handleInsertVisibilityClip = () => {
-    if (!parts || parts.length === 0) return;
-    const targetPart = parts.find((p) => p.id === visPartId) ?? parts[0];
+    if (visibilityTargets.length === 0) return;
+    const targetPart = visibilityTargets.find((p) => p.id === visPartId) ?? visibilityTargets[0];
     if (!targetPart) return;
     const liveTime = getLiveTime();
     const label = `${visVisible ? 'Hiện' : 'Ẩn'}: ${targetPart.name}`;
@@ -1565,6 +1650,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   const unboundParams = ALL_PARAM_LIST.filter((m) => !boundKeys.includes(m.key));
   const visEntries = selectedClip?.visibility ? Object.entries(selectedClip.visibility) : [];
   const pinEntries = selectedClip?.pinOffsets ? Object.entries(selectedClip.pinOffsets) : [];
+  const zEntries = selectedClip?.zOverrides ? Object.entries(selectedClip.zOverrides) : [];
   const availablePins = (customPins ?? []).filter((p) => !(p.id in (selectedClip?.pinOffsets ?? {})));
   const activeInspectorPinId = availablePins.some((p) => p.id === inspectorPinId)
     ? inspectorPinId
@@ -1644,7 +1730,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             </button>
           </Tip>
 
-          {parts && parts.length > 0 && (
+          {visibilityTargets.length > 0 && (
             <Tip text="Thêm clip bật/tắt lớp (Visibility) tại vị trí playhead">
               <button
                 ref={visBtnRef}
@@ -1654,6 +1740,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   setHelpOpen(false);
                   setClipVisPinOpen(false);
                   setMoreMenuOpen(false);
+                  setBatchModalOpen(false);
                   setVisMenuOpen((v) => {
                     const next = !v;
                     if (next) setVisPos(computePopoverPos(visBtnRef.current, 236, 150, 'left'));
@@ -1674,8 +1761,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
           {visMenuOpen &&
             visPos &&
-            parts &&
-            parts.length > 0 &&
+            visibilityTargets.length > 0 &&
             createPortal(
               <div
                 ref={visMenuRef}
@@ -1705,7 +1791,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   onChange={(e) => setVisPartId(e.target.value)}
                   className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[10.5px] text-[#1A1917] focus:outline-none focus:border-[#0D9488]"
                 >
-                  {parts.map((p) => (
+                  {visibilityTargets.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>
@@ -2307,6 +2393,62 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     </>
                   )}
 
+                  {(onRunLinter || onRunBatchExport || onChangeBatchShots) && (
+                    <>
+                      <div className="my-1 border-t border-[#EAE5DC]" />
+                      {onRunLinter && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onRunLinter();
+                          }}
+                          className="w-full text-left px-2 py-1.5 rounded hover:bg-[#EEF2FD] flex items-center justify-between gap-2 text-[#1E40AF] cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 font-medium">
+                            <ShieldCheck className="w-3 h-3 shrink-0" />
+                            <span>Kiểm tra Linter (Pre-Flight)</span>
+                          </span>
+                          {lintReport && (
+                            <span
+                              className={`text-[9px] font-mono-num font-semibold px-1 rounded ${
+                                lintReport.errorCount > 0
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : lintReport.warningCount > 0
+                                    ? 'bg-amber-100 text-amber-700'
+                                    : 'bg-emerald-100 text-emerald-700'
+                              }`}
+                            >
+                              {lintReport.errorCount + lintReport.warningCount}
+                            </span>
+                          )}
+                        </button>
+                      )}
+                      {(onRunBatchExport || onChangeBatchShots) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onCheckFfmpegStatus?.();
+                            setBatchModalPos(computePopoverPos(moreBtnRef.current, 360, 340));
+                            setBatchModalOpen(true);
+                          }}
+                          className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F3FF] flex items-center justify-between gap-2 text-[#6D28D9] cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 font-medium">
+                            <Clapperboard className="w-3 h-3 shrink-0" />
+                            <span>Xuất Hàng loạt & FFmpeg</span>
+                          </span>
+                          {batchShots.length > 0 && (
+                            <span className="text-[9px] font-mono-num font-semibold px-1 rounded bg-[#EDE9FE] text-[#6D28D9]">
+                              {batchShots.length}
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </>
+                  )}
+
                   <div className="my-1 border-t border-[#EAE5DC]" />
 
                   <button
@@ -2331,6 +2473,185 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     <Upload className="w-3 h-3 text-[#5C5750]" />
                     <span>Nhập Timeline (.json)</span>
                   </button>
+                </div>,
+                document.body
+              )}
+
+            {batchModalOpen &&
+              batchModalPos &&
+              createPortal(
+                <div
+                  ref={batchModalRef}
+                  style={{
+                    left: batchModalPos.left,
+                    top: batchModalPos.top,
+                    transform: batchModalPos.openBelow ? 'none' : 'translateY(-100%)',
+                  }}
+                  className="fixed w-[360px] max-h-[380px] flex flex-col rounded-lg border border-[#DFD9CE] bg-white p-2.5 shadow-2xl z-[9990] text-[11px] space-y-2"
+                >
+                  <div className="flex items-center justify-between border-b border-[#EAE5DC] pb-1.5 shrink-0">
+                    <span className="text-[11px] font-semibold text-[#1A1917] flex items-center gap-1.5">
+                      <Clapperboard className="w-3.5 h-3.5 text-[#6D28D9]" />
+                      <span>Xuất Hàng loạt & FFmpeg</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setBatchModalOpen(false)}
+                      className="text-[#94A3B8] hover:text-[#1A1917] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 shrink-0">
+                    {ffmpegStatus?.available ? (
+                      <span
+                        title={ffmpegStatus.version ?? undefined}
+                        className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        FFmpeg sẵn sàng
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                        Không có FFmpeg → tự fallback PNG ZIP
+                      </span>
+                    )}
+
+                    {onChangeBatchShots && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const wa = project.workArea;
+                          const s = wa?.enabled ? wa.startSec : 0;
+                          const e = wa?.enabled ? wa.endSec : project.durationSec;
+                          const nextShot: BatchExportShot = {
+                            id: uid('shot'),
+                            name: `Shot ${batchShots.length + 1}`,
+                            startSec: Number(Math.max(0, s).toFixed(2)),
+                            endSec: Number(Math.max(0.1, Math.min(project.durationSec, e)).toFixed(2)),
+                            format: ffmpegStatus?.available ? 'ffmpeg-mp4' : 'png-seq',
+                          };
+                          onChangeBatchShots([...batchShots, nextShot]);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-[#6D28D9]/35 bg-[#F5F3FF] hover:bg-[#EDE9FE] px-1.5 py-0.5 text-[10px] font-semibold text-[#6D28D9] cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Thêm Shot (từ Work Area)</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-h-0 overflow-y-auto atelier-scroll space-y-1.5 pr-0.5">
+                    {batchShots.length === 0 ? (
+                      <div className="rounded border border-dashed border-[#DFD9CE] bg-[#FAF8F4] px-2.5 py-3 text-center text-[10px] text-[#7A746B]">
+                        Chưa có shot nào. Bấm "+ Thêm Shot" để lấy vùng Work Area hiện tại.
+                      </div>
+                    ) : (
+                      batchShots.map((shot, idx) => {
+                        const patchShot = (patch: Partial<BatchExportShot>) => {
+                          if (!onChangeBatchShots) return;
+                          onChangeBatchShots(
+                            batchShots.map((s) => (s.id === shot.id ? { ...s, ...patch } : s))
+                          );
+                        };
+                        return (
+                          <div
+                            key={shot.id}
+                            className="rounded border border-[#EAE5DC] bg-[#FAF8F4] p-1.5 space-y-1"
+                          >
+                            <div className="flex items-center gap-1">
+                              <span className="text-[9.5px] font-mono-num text-[#7A746B] w-4 shrink-0">
+                                #{idx + 1}
+                              </span>
+                              <input
+                                type="text"
+                                value={shot.name}
+                                onChange={(e) => patchShot({ name: e.target.value })}
+                                className="flex-1 min-w-0 rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#1A1917] focus:outline-none focus:border-[#6D28D9]"
+                              />
+                              {onChangeBatchShots && (
+                                <button
+                                  type="button"
+                                  title="Xóa shot"
+                                  onClick={() =>
+                                    onChangeBatchShots(batchShots.filter((s) => s.id !== shot.id))
+                                  }
+                                  className="text-[#94A3B8] hover:text-[#DC2626] cursor-pointer p-0.5"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 font-mono-num text-[9.5px]">
+                              <input
+                                type="number"
+                                step={0.05}
+                                min={0}
+                                max={project.durationSec}
+                                value={shot.startSec}
+                                onChange={(e) =>
+                                  patchShot({
+                                    startSec: Math.max(0, Math.min(shot.endSec, parseFloat(e.target.value) || 0)),
+                                  })
+                                }
+                                className="w-12 rounded border border-[#CBD5E1] bg-white px-1 py-0.5 text-right"
+                              />
+                              <span className="text-[#7A746B]">→</span>
+                              <input
+                                type="number"
+                                step={0.05}
+                                min={shot.startSec}
+                                max={project.durationSec}
+                                value={shot.endSec}
+                                onChange={(e) =>
+                                  patchShot({
+                                    endSec: Math.min(
+                                      project.durationSec,
+                                      Math.max(shot.startSec + 0.05, parseFloat(e.target.value) || 0.1)
+                                    ),
+                                  })
+                                }
+                                className="w-12 rounded border border-[#CBD5E1] bg-white px-1 py-0.5 text-right"
+                              />
+                              <select
+                                value={shot.format}
+                                onChange={(e) =>
+                                  patchShot({ format: e.target.value as BatchExportShot['format'] })
+                                }
+                                className="flex-1 min-w-0 rounded border border-[#CBD5E1] bg-white px-1 py-0.5 text-[9.5px] font-sans text-[#1A1917]"
+                              >
+                                <option value="png-seq">PNG Sequence (.zip)</option>
+                                <option value="png-folder">PNG Folder</option>
+                                <option value="webp">WebP (alpha)</option>
+                                <option value="gif">GIF</option>
+                                <option value="ffmpeg-prores">FFmpeg ProRes 4444 (.mov)</option>
+                                <option value="ffmpeg-mp4">FFmpeg MP4 H.264 (.mp4)</option>
+                              </select>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {batchExportProgress && (
+                    <div className="rounded bg-[#EEF2FD] px-2 py-1 text-[10px] font-medium text-[#254EDB] truncate shrink-0">
+                      {batchExportProgress}
+                    </div>
+                  )}
+
+                  {onRunBatchExport && (
+                    <button
+                      type="button"
+                      disabled={batchShots.length === 0 || isTimelineRecording}
+                      onClick={() => onRunBatchExport()}
+                      className="w-full rounded-md bg-[#6D28D9] hover:bg-[#5B21B6] disabled:opacity-45 disabled:pointer-events-none text-white py-1.5 text-[10.5px] font-semibold cursor-pointer shrink-0"
+                    >
+                      {batchExportProgress ? 'Đang xuất hàng loạt...' : 'Chạy xuất hàng loạt'}
+                    </button>
+                  )}
                 </div>,
                 document.body
               )}
@@ -2418,6 +2739,32 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   </Tip>
                 ))}
               </div>
+
+              <Tip text="Đường cong gia tốc Cubic-Bézier">
+                <select
+                  value={matchBezierPresetKey(selectedClip.bezier)}
+                  onChange={(e) => {
+                    const key = e.target.value as keyof typeof BEZIER_PRESETS | '';
+                    updateSelectedClip({
+                      bezier: key
+                        ? ([...BEZIER_PRESETS[key]] as [number, number, number, number])
+                        : undefined,
+                    });
+                  }}
+                  className={`shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-medium cursor-pointer focus:outline-none ${
+                    selectedClip.bezier
+                      ? 'border-[#254EDB]/45 bg-[#EEF2FD] text-[#254EDB]'
+                      : 'border-[#CBD5E1] bg-white text-[#475569]'
+                  }`}
+                >
+                  <option value="">Mặc định</option>
+                  {BEZIER_PRESET_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </Tip>
 
               {(selectedClip.curve === 'peak' || selectedClip.curve === 'bounce') && (
                 <Tip text="Kéo lệch vị trí đỉnh (15%–85%) để chỉnh nhịp đánh nhanh/chậm">
@@ -2524,8 +2871,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 ))}
               </div>
 
-              {((parts && parts.length > 0) || (customPins && customPins.length > 0)) && (
-                <Tip text="Chỉnh Layer Visibility & Custom Rig Pins cho clip">
+              {(visibilityTargets.length > 0 || (customPins && customPins.length > 0)) && (
+                <Tip text="Chỉnh Layer Visibility, Thứ tự Z & Custom Rig Pins cho clip">
                   <button
                     ref={clipVisPinBtnRef}
                     type="button"
@@ -2535,21 +2882,21 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                       setVisMenuOpen(false);
                       setClipVisPinOpen((v) => {
                         const next = !v;
-                        if (next) setClipVisPinPos(computePopoverPos(clipVisPinBtnRef.current, 320, 320, 'left'));
+                        if (next) setClipVisPinPos(computePopoverPos(clipVisPinBtnRef.current, 320, 340, 'left'));
                         return next;
                       });
                     }}
                     className={`inline-flex items-center gap-1 shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-medium cursor-pointer ${
-                      clipVisPinOpen || visEntries.length > 0 || pinEntries.length > 0
+                      clipVisPinOpen || visEntries.length > 0 || pinEntries.length > 0 || zEntries.length > 0
                         ? 'border-[#0D9488]/45 bg-[#F0FDFA] text-[#0F766E]'
                         : 'border-[#CBD5E1] bg-white text-[#475569] hover:text-[#254EDB]'
                     }`}
                   >
                     <Eye className="w-3 h-3" />
                     <span>Vis/Pin</span>
-                    {(visEntries.length > 0 || pinEntries.length > 0) && (
+                    {(visEntries.length > 0 || pinEntries.length > 0 || zEntries.length > 0) && (
                       <span className="font-mono-num text-[9px] font-semibold">
-                        ({visEntries.length + pinEntries.length})
+                        ({visEntries.length + pinEntries.length + zEntries.length})
                       </span>
                     )}
                   </button>
@@ -2582,7 +2929,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                       </button>
                     </div>
 
-                    {parts && parts.length > 0 && (
+                    {visibilityTargets.length > 0 && (
                       <div className="space-y-1.5">
                         <div className="text-[10px] font-semibold uppercase tracking-wider text-[#0F766E] flex items-center gap-1">
                           <Eye className="w-3 h-3" />
@@ -2592,7 +2939,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                         {visEntries.length > 0 && (
                           <div className="space-y-1">
                             {visEntries.map(([partId, isVisible]) => {
-                              const partName = parts.find((p) => p.id === partId)?.name ?? partId;
+                              const partName =
+                                visibilityTargets.find((p) => p.id === partId)?.name ?? partId;
                               return (
                                 <div
                                   key={partId}
@@ -2641,7 +2989,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             onChange={(e) => setInspectorVisPartId(e.target.value)}
                             className="flex-1 min-w-0 rounded border border-[#CBD5E1] bg-white px-1.5 py-1 text-[10px] text-[#1A1917] focus:outline-none focus:border-[#0D9488]"
                           >
-                            {parts.map((p) => (
+                            {visibilityTargets.map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.name}
                               </option>
@@ -2650,7 +2998,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const pid = inspectorVisPartId || parts[0]?.id;
+                              const pid = inspectorVisPartId || visibilityTargets[0]?.id;
                               if (!pid) return;
                               updateSelectedClip({
                                 visibility: { ...(selectedClip.visibility ?? {}), [pid]: false },
@@ -2663,7 +3011,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const pid = inspectorVisPartId || parts[0]?.id;
+                              const pid = inspectorVisPartId || visibilityTargets[0]?.id;
                               if (!pid) return;
                               updateSelectedClip({
                                 visibility: { ...(selectedClip.visibility ?? {}), [pid]: true },
@@ -2672,6 +3020,90 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             className="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-semibold cursor-pointer shrink-0"
                           >
                             Hiện
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {parts && parts.length > 0 && (
+                      <div className="space-y-1.5 border-t border-[#EAE5DC] pt-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[#B45309] flex items-center gap-1">
+                          <Layers className="w-3 h-3" />
+                          <span>Thứ tự Z (zOffset)</span>
+                        </div>
+
+                        {zEntries.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {zEntries.map(([pid, zOff]) => {
+                              const partName = parts.find((p) => p.id === pid)?.name ?? pid;
+                              return (
+                                <span
+                                  key={pid}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/40 bg-[#FFFBEB] px-1.5 py-0.5 text-[9.5px] font-mono-num text-[#92400E]"
+                                >
+                                  <span className="truncate max-w-[120px]">
+                                    {partName}: {zOff > 0 ? `+${zOff}` : zOff}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextZ = { ...selectedClip.zOverrides };
+                                      delete nextZ[pid];
+                                      updateSelectedClip({
+                                        zOverrides: Object.keys(nextZ).length > 0 ? nextZ : undefined,
+                                      });
+                                    }}
+                                    className="text-[#94A3B8] hover:text-[#DC2626] cursor-pointer"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-1 pt-0.5">
+                          <select
+                            value={inspectorZPartId || parts[0]?.id || ''}
+                            onChange={(e) => setInspectorZPartId(e.target.value)}
+                            className="flex-1 min-w-0 rounded border border-[#CBD5E1] bg-white px-1.5 py-1 text-[10px] text-[#1A1917] focus:outline-none focus:border-[#D97706]"
+                          >
+                            {parts.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            min={-50}
+                            max={50}
+                            step={1}
+                            value={inspectorZOffset}
+                            onChange={(e) => {
+                              const v = parseInt(e.target.value, 10);
+                              setInspectorZOffset(Number.isFinite(v) ? Math.max(-50, Math.min(50, v)) : 0);
+                            }}
+                            title="Âm (-20): ra sau · Dương (+20): lên trước"
+                            className="w-12 rounded border border-[#CBD5E1] bg-white px-1 py-1 text-[10px] font-mono-num text-right text-[#1A1917] focus:outline-none focus:border-[#D97706]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const pid = inspectorZPartId || parts[0]?.id;
+                              if (!pid) return;
+                              const clampedZ = Math.max(-50, Math.min(50, Math.round(inspectorZOffset)));
+                              updateSelectedClip({
+                                zOverrides: {
+                                  ...(selectedClip.zOverrides ?? {}),
+                                  [pid]: clampedZ,
+                                },
+                              });
+                            }}
+                            className="px-2 py-1 rounded border border-[#D97706]/40 bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#B45309] text-[10px] font-semibold cursor-pointer shrink-0"
+                          >
+                            Đặt Z
                           </button>
                         </div>
                       </div>
@@ -2978,6 +3410,31 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   </button>
                   <button
                     type="button"
+                    title="Chế độ trộn track NLA: Replace (R) / Additive (+) / Multiply (×)"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const cur: TrackBlendMode = tr.blendMode ?? 'replace';
+                      const next: TrackBlendMode =
+                        cur === 'replace' ? 'additive' : cur === 'additive' ? 'multiply' : 'replace';
+                      onChangeProject((prev) => ({
+                        ...prev,
+                        tracks: prev.tracks.map((t) =>
+                          t.id === tr.id ? { ...t, blendMode: next === 'replace' ? undefined : next } : t
+                        ),
+                      }));
+                    }}
+                    className={`px-1 rounded text-[9px] font-bold font-mono-num cursor-pointer ${
+                      tr.blendMode === 'additive'
+                        ? 'bg-[#254EDB] text-white'
+                        : tr.blendMode === 'multiply'
+                          ? 'bg-[#7C3AED] text-white'
+                          : 'text-[#9B958B] hover:text-[#1A1917]'
+                    }`}
+                  >
+                    {tr.blendMode === 'additive' ? '+' : tr.blendMode === 'multiply' ? '×' : 'R'}
+                  </button>
+                  <button
+                    type="button"
                     title={tr.locked ? 'Mở khóa track' : 'Khóa track'}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -3262,6 +3719,90 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Dismissible Pre-Flight Lint Report Floating Panel */}
+      {lintReport &&
+        createPortal(
+          <div className="fixed bottom-16 right-4 w-[340px] max-h-[290px] flex flex-col rounded-lg border border-[#DFD9CE] bg-white p-2.5 shadow-2xl z-[9990] text-[11px] space-y-2">
+            <div className="flex items-center justify-between border-b border-[#EAE5DC] pb-1.5 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <ShieldCheck
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    lintReport.errorCount > 0
+                      ? 'text-[#DC2626]'
+                      : lintReport.warningCount > 0
+                        ? 'text-[#D97706]'
+                        : 'text-[#059669]'
+                  }`}
+                />
+                <span className="font-semibold text-[#1A1917] truncate">
+                  Kiểm tra Linter (Pre-Flight)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[9.5px] font-mono-num text-[#6D675F]">
+                  {lintReport.errorCount} lỗi · {lintReport.warningCount} cảnh báo
+                </span>
+                {onClearLintReport && (
+                  <button
+                    type="button"
+                    onClick={onClearLintReport}
+                    className="text-[#94A3B8] hover:text-[#1A1917] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto atelier-scroll space-y-1.5 pr-0.5">
+              {lintReport.issues.length === 0 ? (
+                <div className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[10.5px] font-medium text-emerald-800">
+                  Không phát hiện lỗi hay cảnh báo nào. Timeline sẵn sàng xuất!
+                </div>
+              ) : (
+                lintReport.issues.map((issue) => (
+                  <div
+                    key={issue.id}
+                    className={`rounded border p-1.5 space-y-0.5 ${
+                      issue.severity === 'error'
+                        ? 'border-rose-200 bg-rose-50/70'
+                        : issue.severity === 'warning'
+                          ? 'border-amber-200 bg-amber-50/70'
+                          : 'border-sky-200 bg-sky-50/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span
+                        className={`text-[10.5px] font-semibold truncate ${
+                          issue.severity === 'error'
+                            ? 'text-rose-800'
+                            : issue.severity === 'warning'
+                              ? 'text-amber-900'
+                              : 'text-sky-900'
+                        }`}
+                      >
+                        {issue.title}
+                      </span>
+                      {issue.timeSec !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() => onSeek(issue.timeSec!)}
+                          title="Nhảy tới mốc thời gian này"
+                          className="px-1.5 py-0.5 rounded bg-white border border-[#DFD9CE] hover:border-[#254EDB] text-[9.5px] font-mono-num font-semibold text-[#254EDB] cursor-pointer shrink-0"
+                        >
+                          {issue.timeSec.toFixed(2)}s
+                        </button>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-[#4C4843] leading-snug">{issue.detail}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </section>
   );
 };

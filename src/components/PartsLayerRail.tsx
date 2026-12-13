@@ -25,7 +25,7 @@ import {
   Unlink,
   Plus,
 } from 'lucide-react';
-import type { AvatarModel, HistoryRecordMeta, PartRole, RigPart } from '../types/rig';
+import type { AvatarModel, HistoryRecordMeta, PartBlendMode, PartRole, RigPart } from '../types/rig';
 import { PART_ROLE_META } from '../engine/presets';
 import { BUILTIN_PRESET_MODELS } from '../engine/defaultPreset';
 import { useI18n } from '../i18n/I18nContext';
@@ -65,10 +65,19 @@ interface PartsLayerRailProps {
   onDisconnectLiveLink?: () => void;
   onSelectVariant?: (groupName: string, partId: string | null) => void;
   onChangePartRole?: (partId: string, role: PartRole) => void;
+  onChangePartBlendMode?: (partId: string, mode: PartBlendMode) => void;
   onReplacePartImage?: (partId: string, file: File) => Promise<void> | void;
   className?: string;
   onClose?: () => void;
 }
+
+const BLEND_CYCLE: PartBlendMode[] = ['normal', 'multiply', 'additive', 'screen'];
+const BLEND_LABELS: Record<PartBlendMode, string> = {
+  normal: 'N',
+  multiply: 'Mul',
+  additive: 'Add',
+  screen: 'Scr',
+};
 
 export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   model,
@@ -94,6 +103,7 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   onDisconnectLiveLink,
   onSelectVariant,
   onChangePartRole,
+  onChangePartBlendMode,
   onReplacePartImage,
   className,
   onClose,
@@ -814,6 +824,28 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                         </option>
                       ))}
                     </select>
+                    {onChangePartBlendMode && (() => {
+                      const currBlend: PartBlendMode = part.blendMode ?? 'normal';
+                      const nextBlend =
+                        BLEND_CYCLE[(BLEND_CYCLE.indexOf(currBlend) + 1) % BLEND_CYCLE.length];
+                      return (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onChangePartBlendMode(part.id, nextBlend);
+                          }}
+                          title="Chế độ hòa trộn WebGL (Normal / Multiply / Additive / Screen)"
+                          className={`h-[16px] px-1 rounded border text-[9px] font-mono-num font-semibold leading-none cursor-pointer shrink-0 transition ${
+                            currBlend !== 'normal'
+                              ? 'bg-[#254EDB] text-white border-[#254EDB]'
+                              : 'bg-white text-[#5C5750] border-[#CFC8BC] hover:border-[#254EDB]/50'
+                          }`}
+                        >
+                          {BLEND_LABELS[currBlend]}
+                        </button>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-[#7D776E] whitespace-nowrap overflow-hidden">
@@ -842,6 +874,22 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
                         ? 'PNG'
                         : t('rail.sourceLocal')}
                     </span>
+                    {onChangePartBlendMode && part.blendMode && part.blendMode !== 'normal' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const currBlend: PartBlendMode = part.blendMode ?? 'normal';
+                          const nextBlend =
+                            BLEND_CYCLE[(BLEND_CYCLE.indexOf(currBlend) + 1) % BLEND_CYCLE.length];
+                          onChangePartBlendMode(part.id, nextBlend);
+                        }}
+                        title="Chế độ hòa trộn WebGL (Normal / Multiply / Additive / Screen)"
+                        className="px-1 rounded bg-[#254EDB] text-white text-[9px] font-mono-num font-semibold leading-tight cursor-pointer shrink-0"
+                      >
+                        {BLEND_LABELS[part.blendMode]}
+                      </button>
+                    )}
                     {part.variantGroup && (
                       <span
                         title={part.variantGroup}

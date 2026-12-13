@@ -29,6 +29,7 @@ import {
   computeTimelineUnionLayout,
   exportPngSequenceToDirectory,
   exportPngSequenceZip,
+  renderPngFramesBatch,
   runSeamlessLoopWarmUp,
   type ExportResolutionPreset,
   type RecordingFramingMode,
@@ -38,7 +39,12 @@ import {
   type RecordingStartInfo,
 } from '../utils/stageRecorder';
 import { exportAnimatedClip, type AnimatedExportResult } from '../utils/animatedExporter';
-import { applySmartLinks, type SmartLinkRule } from '../utils/smartLinks';
+import {
+  SmartLinkDelayBuffer,
+  applySmartLinksAtTime,
+  applySmartLinksWithDelay,
+  type SmartLinkRule,
+} from '../utils/smartLinks';
 import { useI18n } from '../i18n/I18nContext';
 import type { TranslationKey } from '../i18n/translations';
 
@@ -64,6 +70,7 @@ function copyPhysicsInto(dst: PhysicsState, src: PhysicsState): void {
 export interface StageTimelineEvalResult {
   params: RigParams;
   visibility: Record<string, boolean> | null;
+  zOverrides?: Record<string, number> | null;
   customPins?: CustomRigPin[];
 }
 
@@ -83,6 +90,7 @@ export interface Live2DStageHandle {
     transparent: boolean;
     fps: number;
     durationSec: number;
+    startSec?: number;
     framing?: RecordingFramingMode;
     resolution?: ExportResolutionPreset;
     target?: 'zip' | 'folder';
@@ -90,6 +98,17 @@ export interface Live2DStageHandle {
     evaluateAt: (timeSec: number) => StageTimelineEvalResult;
     onProgress?: (frame: number, total: number) => void;
   }) => Promise<{ blob?: Blob; dirName?: string; frameCount: number; width: number; height: number } | null>;
+  exportRangePngBlobs: (opts: {
+    transparent: boolean;
+    fps: number;
+    startSec: number;
+    endSec: number;
+    framing?: RecordingFramingMode;
+    resolution?: ExportResolutionPreset;
+    seamlessLoop?: boolean;
+    evaluateAt: (timeSec: number) => StageTimelineEvalResult;
+    onProgress?: (frame: number, total: number) => void;
+  }) => Promise<{ blobs: Blob[]; width: number; height: number }>;
   exportAnimated: (opts: {
     format: 'gif' | 'webp';
     transparent: boolean;
@@ -118,7 +137,10 @@ interface Live2DStageProps {
   timelineActive?: boolean;
   timelineParamsRef?: React.MutableRefObject<RigParams | null>;
   timelineVisibilityRef?: React.MutableRefObject<Record<string, boolean> | null>;
+  timelineZOverridesRef?: React.MutableRefObject<Record<string, number> | null>;
   timelinePinsRef?: React.MutableRefObject<CustomRigPin[] | undefined>;
+  timelineTimeRef?: React.MutableRefObject<number>;
+  evaluateTimelineParamsAtRef?: React.MutableRefObject<((tSec: number) => RigParams) | null>;
   smartLinks?: SmartLinkRule[];
   showRigPins?: boolean;
   placingRigPin?: boolean;
@@ -181,7 +203,10 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     timelineActive = false,
     timelineParamsRef,
     timelineVisibilityRef,
+    timelineZOverridesRef,
     timelinePinsRef,
+    timelineTimeRef,
+    evaluateTimelineParamsAtRef,
     smartLinks,
     showRigPins = false,
     placingRigPin = false,
@@ -228,8 +253,15 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   timelineParamsRefRef.current = timelineParamsRef;
   const timelineVisRefRef = useRef(timelineVisibilityRef);
   timelineVisRefRef.current = timelineVisibilityRef;
+  const timelineZOverridesRefRef = useRef(timelineZOverridesRef);
+  timelineZOverridesRefRef.current = timelineZOverridesRef;
   const timelinePinsRefRef = useRef(timelinePinsRef);
   timelinePinsRefRef.current = timelinePinsRef;
+  const timelineTimeRefRef = useRef(timelineTimeRef);
+  timelineTimeRefRef.current = timelineTimeRef;
+  const evaluateTimelineParamsAtRefRef = useRef(evaluateTimelineParamsAtRef);
+  evaluateTimelineParamsAtRefRef.current = evaluateTimelineParamsAtRef;
+  const smartLinkDelayBufRef = useRef(new SmartLinkDelayBuffer());
   const smartLinksRef = useRef(smartLinks);
   smartLinksRef.current = smartLinks;
   const onionSkinGhostsRefRef = useRef(onionSkinGhostsRef);
@@ -311,7 +343,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           60,
           (timeSec, dt) => {
             const { params: ep } = opts.evaluateAt(timeSec);
-            if (links && links.length > 0) applySmartLinks(ep, links);
+            if (links && links.length > 0) {
+              applySmartLinksAtTime(ep, links, timeSec, (t) => opts.evaluateAt(t).params);
+            }
             stepPhysics(physicsRef.current, ep, dt, settingsRef.current.physicsEnabled);
           },
           () => {
@@ -331,8 +365,10 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           cameraRef.current,
           opts.durationSec,
           (timeSec, dt) => {
-            const { params: ep, visibility, customPins } = opts.evaluateAt(timeSec);
-            if (links && links.length > 0) applySmartLinks(ep, links);
+            const { params: ep, visibility, zOverrides, customPins } = opts.evaluateAt(timeSec);
+            if (links && links.length > 0) {
+              applySmartLinksAtTime(ep, links, timeSec, (t) => opts.evaluateAt(t).params);
+            }
             stepPhysics(scanPhys, ep, dt, settingsRef.current.physicsEnabled);
             const baseCam = cameraRef.current;
             const shakeAmt = (ep.camShake ?? 0) * 0.015;
@@ -346,6 +382,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               highlightedPartId: null,
               ultraMesh: settingsRef.current.ultraMesh,
               visibilityOverrides: visibility,
+              zOverrides,
               customPins,
             });
           },
@@ -368,7 +405,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           const postFx = settingsRef.current.postFx;
           const stepFps = stepFpsForMode(postFx?.steppedTiming);
           const rawEval = opts.evaluateAt(timeSec);
-          if (links && links.length > 0) applySmartLinks(rawEval.params, links);
+          if (links && links.length > 0) {
+            applySmartLinksAtTime(rawEval.params, links, timeSec, (t) => opts.evaluateAt(t).params);
+          }
           // Physics ALWAYS advances smoothly at full export FPS
           stepPhysics(exportPhys, rawEval.params, dt, settingsRef.current.physicsEnabled);
 
@@ -381,7 +420,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               lastExportBucket = bucket;
               const qTime = bucket / stepFps;
               const qEval = opts.evaluateAt(qTime);
-              if (links && links.length > 0) applySmartLinks(qEval.params, links);
+              if (links && links.length > 0) {
+                applySmartLinksAtTime(qEval.params, links, qTime, (t) => opts.evaluateAt(t).params);
+              }
               lastEvalRes = qEval;
               copyPhysicsInto(steppedExportPhys, exportPhys);
             }
@@ -403,6 +444,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             highlightedPartId: null,
             ultraMesh: settingsRef.current.ultraMesh,
             visibilityOverrides: drawEval.visibility,
+            zOverrides: drawEval.zOverrides,
             customPins: drawEval.customPins,
             postFx,
             timeSec: drawTime,
@@ -424,6 +466,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               transparent: opts.transparent,
               fps: opts.fps,
               durationSec: opts.durationSec,
+              startSec: opts.startSec,
               framing: opts.framing,
               resolution: opts.resolution,
               seamlessLoop: opts.seamlessLoop,
@@ -444,6 +487,88 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             transparent: opts.transparent,
             fps: opts.fps,
             durationSec: opts.durationSec,
+            startSec: opts.startSec,
+            framing: opts.framing,
+            resolution: opts.resolution,
+            seamlessLoop: opts.seamlessLoop,
+            onProgress: opts.onProgress,
+            renderAtTime,
+            resetBeforeRender,
+          }
+        );
+      },
+      async exportRangePngBlobs(opts) {
+        const canvas = canvasRef.current;
+        const renderer = rendererRef.current;
+        if (!canvas || !renderer) {
+          throw new Error(tRef.current('stage.notReady'));
+        }
+        let exportPhys = createInitialPhysicsState();
+        const steppedExportPhys = createInitialPhysicsState();
+        let lastExportBucket = -1;
+        let lastEvalRes: StageTimelineEvalResult | null = null;
+        const links = smartLinksRef.current;
+        const renderAtTime = (timeSec: number, dt: number) => {
+          const postFx = settingsRef.current.postFx;
+          const stepFps = stepFpsForMode(postFx?.steppedTiming);
+          const rawEval = opts.evaluateAt(timeSec);
+          if (links && links.length > 0) {
+            applySmartLinksAtTime(rawEval.params, links, timeSec, (t) => opts.evaluateAt(t).params);
+          }
+          stepPhysics(exportPhys, rawEval.params, dt, settingsRef.current.physicsEnabled);
+          let drawEval = rawEval;
+          let drawPhys = exportPhys;
+          let drawTime = timeSec;
+          if (stepFps > 0) {
+            const bucket = Math.floor(timeSec * stepFps);
+            if (bucket !== lastExportBucket || !lastEvalRes) {
+              lastExportBucket = bucket;
+              const qTime = bucket / stepFps;
+              const qEval = opts.evaluateAt(qTime);
+              if (links && links.length > 0) {
+                applySmartLinksAtTime(qEval.params, links, qTime, (t) => opts.evaluateAt(t).params);
+              }
+              lastEvalRes = qEval;
+              copyPhysicsInto(steppedExportPhys, exportPhys);
+            }
+            drawEval = lastEvalRes;
+            drawPhys = steppedExportPhys;
+            drawTime = lastExportBucket / stepFps;
+          }
+          const ep = drawEval.params;
+          const baseCam = cameraRef.current;
+          const shakeAmt = (ep.camShake ?? 0) * 0.015;
+          const effCam: CameraTransform = {
+            zoom: Math.max(0.5, Math.min(3.0, baseCam.zoom * (ep.camZoom ?? 1.0))),
+            panX: baseCam.panX + (ep.camPanX ?? 0) + Math.sin(drawTime * 42) * shakeAmt,
+            panY: baseCam.panY + (ep.camPanY ?? 0) + Math.cos(drawTime * 53) * shakeAmt,
+          };
+          renderer.render(modelRef.current, ep, drawPhys, effCam, {
+            showMesh: false,
+            highlightedPartId: null,
+            ultraMesh: settingsRef.current.ultraMesh,
+            visibilityOverrides: drawEval.visibility,
+            zOverrides: drawEval.zOverrides,
+            customPins: drawEval.customPins,
+            postFx,
+            timeSec: drawTime,
+          });
+        };
+        const resetBeforeRender = () => {
+          exportPhys = createInitialPhysicsState();
+          lastExportBucket = -1;
+          lastEvalRes = null;
+        };
+        return renderPngFramesBatch(
+          canvas,
+          modelRef.current,
+          cameraRef.current,
+          settingsRef.current.background,
+          {
+            transparent: opts.transparent,
+            fps: opts.fps,
+            startSec: opts.startSec,
+            endSec: opts.endSec,
             framing: opts.framing,
             resolution: opts.resolution,
             seamlessLoop: opts.seamlessLoop,
@@ -468,7 +593,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           const postFx = settingsRef.current.postFx;
           const stepFps = stepFpsForMode(postFx?.steppedTiming);
           const rawEval = opts.evaluateAt(timeSec);
-          if (links && links.length > 0) applySmartLinks(rawEval.params, links);
+          if (links && links.length > 0) {
+            applySmartLinksAtTime(rawEval.params, links, timeSec, (t) => opts.evaluateAt(t).params);
+          }
           // Physics ALWAYS advances smoothly at full export FPS
           stepPhysics(exportPhys, rawEval.params, dt, settingsRef.current.physicsEnabled);
 
@@ -481,7 +608,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               lastExportBucket = bucket;
               const qTime = bucket / stepFps;
               const qEval = opts.evaluateAt(qTime);
-              if (links && links.length > 0) applySmartLinks(qEval.params, links);
+              if (links && links.length > 0) {
+                applySmartLinksAtTime(qEval.params, links, qTime, (t) => opts.evaluateAt(t).params);
+              }
               lastEvalRes = qEval;
               copyPhysicsInto(steppedExportPhys, exportPhys);
             }
@@ -503,6 +632,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             highlightedPartId: null,
             ultraMesh: settingsRef.current.ultraMesh,
             visibilityOverrides: drawEval.visibility,
+            zOverrides: drawEval.zOverrides,
             customPins: drawEval.customPins,
             postFx,
             timeSec: drawTime,
@@ -729,9 +859,24 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         Object.assign(target, externalMocapRef.current.frame.params);
       }
 
-      // 6) Lightweight 0-GC Smart Links (parameter-to-parameter coupling)
+      // 6) Lightweight 0-GC Smart Links with Follow-Through Auto-Delay
       if (smartLinksRef.current && smartLinksRef.current.length > 0) {
-        applySmartLinks(target, smartLinksRef.current);
+        const evalTlAt = isTl ? evaluateTimelineParamsAtRefRef.current?.current : null;
+        if (isTl && evalTlAt && timelineTimeRefRef.current) {
+          applySmartLinksAtTime(
+            target,
+            smartLinksRef.current,
+            timelineTimeRefRef.current.current,
+            evalTlAt
+          );
+        } else {
+          applySmartLinksWithDelay(
+            target,
+            smartLinksRef.current,
+            smartLinkDelayBufRef.current,
+            now * 0.001
+          );
+        }
       }
 
       // Smooth exponential damping for silky Live2D feel (snappier in Timeline mode for crisp Pop beats & scrubbing)
@@ -778,6 +923,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       sp.fxChromatic = (sp.fxChromatic ?? 0) + ((target.fxChromatic ?? 0) - (sp.fxChromatic ?? 0)) * lerpFast;
       sp.fxImpact = (sp.fxImpact ?? 0) + ((target.fxImpact ?? 0) - (sp.fxImpact ?? 0)) * lerpFast;
       sp.fxBloom = (sp.fxBloom ?? 0) + ((target.fxBloom ?? 0) - (sp.fxBloom ?? 0)) * lerpFast;
+      sp.squashStretch =
+        (sp.squashStretch ?? 0) + ((target.squashStretch ?? 0) - (sp.squashStretch ?? 0)) * lerpFast;
 
       // Sample puppet overdub frame (captures mouse drag-look + XY pad + manual edits)
       if (isPuppetRecordingRef.current && onPuppetFrameSampleRef.current) {
@@ -832,6 +979,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         highlightedPartId: recorderRef.current ? null : highlightedPartRef.current,
         ultraMesh: s.ultraMesh,
         visibilityOverrides: isTl ? timelineVisRefRef.current?.current ?? null : null,
+        zOverrides: isTl ? timelineZOverridesRefRef.current?.current ?? null : null,
         customPins: isTl ? timelinePinsRefRef.current?.current : undefined,
         postFx,
         timeSec: drawTimeSec,

@@ -2,11 +2,14 @@ import type {
   AvatarLandmarks,
   AvatarModel,
   CustomRigPin,
+  EmotionStickerKind,
+  PartBlendMode,
   PhysicsState,
   PostFxSettings,
   RectNorm,
   RigParams,
   RigPart,
+  SocketSticker,
 } from '../types/rig';
 
 export interface OnionSkinGhostPass {
@@ -230,6 +233,115 @@ function parseHexTint(hex?: string): [number, number, number] {
   if (!m) return [1, 1, 1];
   const n = parseInt(m[1], 16);
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+function createEmotionStickerCanvas(kind: EmotionStickerKind): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 128);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (kind === 'sweat') {
+    ctx.beginPath();
+    ctx.moveTo(64, 14);
+    ctx.bezierCurveTo(92, 54, 102, 82, 92, 100);
+    ctx.bezierCurveTo(84, 114, 44, 114, 36, 100);
+    ctx.bezierCurveTo(26, 82, 36, 54, 64, 14);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(64, 14, 64, 112);
+    g.addColorStop(0, '#E0F7FF');
+    g.addColorStop(0.55, '#60C5FF');
+    g.addColorStop(1, '#2563EB');
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#1E3A8A';
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.beginPath();
+    ctx.ellipse(50, 74, 7, 16, -0.22, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === 'anger') {
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#EF4444';
+    const arcs: Array<[number, number, number, number, number, number]> = [
+      [22, 54, 54, 54, 54, 22],
+      [74, 22, 74, 54, 106, 54],
+      [106, 74, 74, 74, 74, 106],
+      [54, 106, 54, 74, 22, 74],
+    ];
+    for (const [x0, y0, cx, cy, x1, y1] of arcs) {
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo(cx, cy, x1, y1);
+      ctx.stroke();
+    }
+  } else if (kind === 'sparkle') {
+    ctx.beginPath();
+    ctx.moveTo(64, 10);
+    ctx.quadraticCurveTo(70, 56, 118, 64);
+    ctx.quadraticCurveTo(70, 72, 64, 118);
+    ctx.quadraticCurveTo(58, 72, 10, 64);
+    ctx.quadraticCurveTo(58, 56, 64, 10);
+    ctx.closePath();
+    ctx.fillStyle = '#FDE047';
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#CA8A04';
+    ctx.stroke();
+  } else if (kind === 'question') {
+    ctx.font = '900 94px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#1E293B';
+    ctx.strokeText('?', 64, 68);
+    ctx.fillStyle = '#38BDF8';
+    ctx.fillText('?', 64, 68);
+  } else if (kind === 'heart') {
+    ctx.beginPath();
+    ctx.moveTo(64, 108);
+    ctx.bezierCurveTo(18, 78, 12, 38, 36, 24);
+    ctx.bezierCurveTo(50, 16, 60, 26, 64, 38);
+    ctx.bezierCurveTo(68, 26, 78, 16, 92, 24);
+    ctx.bezierCurveTo(116, 38, 110, 78, 64, 108);
+    ctx.closePath();
+    ctx.fillStyle = '#FB7185';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#9F1239';
+    ctx.stroke();
+  } else {
+    // shock lines
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = '#F59E0B';
+    const rays: Array<[number, number, number, number]> = [
+      [26, 96, 48, 24],
+      [64, 104, 64, 18],
+      [102, 96, 80, 24],
+    ];
+    for (const [x0, y0, x1, y1] of rays) {
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+    }
+  }
+  return c;
+}
+
+function applyPartBlendMode(gl: WebGLRenderingContext, mode?: PartBlendMode): void {
+  if (mode === 'additive') {
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  } else if (mode === 'multiply') {
+    gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  } else if (mode === 'screen') {
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_COLOR, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  } else {
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -527,6 +639,7 @@ export class Live2DWebGLRenderer {
 
   private partCache = new Map<string, LoadedPartGPU>();
   private loadingKeys = new Set<string>();
+  private stickerTexCache = new Map<EmotionStickerKind, WebGLTexture>();
 
   private blushPosBuf: WebGLBuffer;
   private blushUvBuf: WebGLBuffer;
@@ -868,6 +981,7 @@ export class Live2DWebGLRenderer {
       ultraMesh?: boolean;
       customPins?: CustomRigPin[];
       visibilityOverrides?: Record<string, boolean> | null;
+      zOverrides?: Record<string, number> | null;
       postFx?: PostFxSettings;
       timeSec?: number;
       ghostPasses?: OnionSkinGhostPass[];
@@ -904,6 +1018,7 @@ export class Live2DWebGLRenderer {
         ultraMesh: options.ultraMesh,
         customPins: options.customPins,
         visibilityOverrides: options.visibilityOverrides,
+        zOverrides: options.zOverrides,
         castShadow: Boolean(postFx?.castShadow),
         castShadowOpacity: postFx?.castShadowOpacity ?? 0.22,
       });
@@ -995,6 +1110,7 @@ export class Live2DWebGLRenderer {
       ultraMesh: options.ultraMesh,
       customPins: options.customPins,
       visibilityOverrides: options.visibilityOverrides,
+      zOverrides: options.zOverrides,
       castShadow: Boolean(postFx?.castShadow),
       castShadowOpacity: postFx?.castShadowOpacity ?? 0.22,
     });
@@ -1011,6 +1127,7 @@ export class Live2DWebGLRenderer {
       ultraMesh?: boolean;
       customPins?: CustomRigPin[];
       visibilityOverrides?: Record<string, boolean> | null;
+      zOverrides?: Record<string, number> | null;
       castShadow: boolean;
       castShadowOpacity: number;
       ghostTint?: [number, number, number];
@@ -1057,7 +1174,12 @@ export class Live2DWebGLRenderer {
     const ay = params.angleY / 30.0;
     const headCage = buildHeadWarpCage(model.landmarks, ax, ay, 0.62);
 
-    const sortedParts = [...model.parts].sort((a, b) => a.zIndex - b.zIndex);
+    const zOv = options.zOverrides;
+    const sortedParts = [...model.parts].sort(
+      (a, b) =>
+        a.zIndex + (zOv && a.id in zOv ? zOv[a.id] : 0) -
+        (b.zIndex + (zOv && b.id in zOv ? zOv[b.id] : 0))
+    );
     const roleCounts: Partial<Record<RigPart['role'], number>> = {};
     for (const p of sortedParts) {
       if (isPartVis(p) && p.opacity > 0.005) {
@@ -1144,11 +1266,14 @@ export class Live2DWebGLRenderer {
       }
 
       const [tr, tg, tb] = options.ghostTint ?? parseHexTint(part.tint);
+      const nonNormalBlend = !isGhost && part.blendMode && part.blendMode !== 'normal';
+      if (nonNormalBlend) applyPartBlendMode(gl, part.blendMode);
       gl.uniform1i(this.uMode, 0);
       gl.uniform1f(this.uOpacity, partOpacity * ghostOp);
       gl.uniform3f(this.uTint, tr, tg, tb);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.triIndexBuffer);
       gl.drawElements(gl.TRIANGLES, gpu.triIndices.length, gl.UNSIGNED_SHORT, 0);
+      if (nonNormalBlend) applyPartBlendMode(gl, 'normal');
 
       const isHighlighted = !isGhost && options.highlightedPartId === part.id;
       if (!isGhost && (options.showMesh || isHighlighted)) {
@@ -1174,6 +1299,19 @@ export class Live2DWebGLRenderer {
       (model.createdWith === 'local-smart' ? params.cheekBlush > 0.25 : params.cheekBlush > 0.02);
     if (!blushDrawn && shouldDrawBlushEnd) {
       this.drawCheekBlush(model.landmarks, params, physics, headCage, aspect);
+    }
+
+    // V3.0 Sprint 2: Socket-Attached 2D Emotion Stickers (locked to deformed head_base/body space)
+    if (!isGhost && model.stickers && model.stickers.length > 0) {
+      this.drawSocketStickers(
+        model.stickers,
+        model.landmarks,
+        params,
+        physics,
+        headCage,
+        aspect,
+        visOv
+      );
     }
   }
 
@@ -1638,6 +1776,15 @@ export class Live2DWebGLRenderer {
         }
       }
 
+      // 5.8) V3.0 Sprint 2: 1-Slider Area-Preserving Squash & Stretch (sx * sy = 1 around bottom pivot)
+      const squashVal = p.squashStretch ?? 0;
+      if (Math.abs(squashVal) > 0.0005) {
+        const sy = Math.max(0.72, Math.min(1.36, 1.0 + squashVal * 0.24));
+        const sx = 1.0 / sy;
+        x = 0.5 + (x - 0.5) * sx;
+        y = 0.96 + (y - 0.96) * sy;
+      }
+
       // 6) Click Bounce ("ぴょん") global hop & elastic stretch
       y = 0.98 + (y - 0.98) * bounceSquash + bounceY;
 
@@ -1718,11 +1865,119 @@ export class Live2DWebGLRenderer {
     }
   }
 
+  private getOrCreateStickerTex(kind: EmotionStickerKind): WebGLTexture {
+    const existing = this.stickerTexCache.get(kind);
+    if (existing) return existing;
+    const gl = this.gl;
+    const canvas = createEmotionStickerCanvas(kind);
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    this.stickerTexCache.set(kind, tex);
+    return tex;
+  }
+
+  private drawSocketStickers(
+    stickers: SocketSticker[],
+    lm: AvatarLandmarks,
+    p: RigParams,
+    phys: PhysicsState,
+    headCage: HeadWarpCage,
+    aspect: number,
+    visOv?: Record<string, boolean> | null
+  ): void {
+    const gl = this.gl;
+    const azRad = ((p.angleZ * Math.PI) / 180.0) * 0.78;
+    const bodyZRad = ((p.bodyAngleZ * Math.PI) / 180.0) * 0.52;
+    const cosH = Math.cos(azRad);
+    const sinH = Math.sin(azRad);
+    const cosB = Math.cos(bodyZRad);
+    const sinB = Math.sin(bodyZRad);
+    const squashVal = p.squashStretch ?? 0;
+    const sy = Math.abs(squashVal) > 0.0005 ? Math.max(0.72, Math.min(1.36, 1.0 + squashVal * 0.24)) : 1;
+    const sx = 1.0 / sy;
+    const bounceY = phys.bounce.offsetY * 0.042;
+    const bounceSquash = 1 - phys.bounce.offsetY * 0.03;
+    const cageDelta: [number, number] = [0, 0];
+
+    gl.uniform1i(this.uUseMask, 0);
+    gl.uniform1i(this.uMode, 0);
+    gl.uniform1f(this.uOpacity, 1.0);
+    gl.uniform3f(this.uTint, 1, 1, 1);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.blushUvBuf);
+    gl.vertexAttribPointer(this.locUv, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.blushAlphaBuf);
+    gl.vertexAttribPointer(this.locAlpha, 1, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.blushIdxBuf);
+
+    for (let si = 0; si < stickers.length; si++) {
+      const st = stickers[si];
+      const vis = visOv && st.id in visOv ? visOv[st.id] : st.visible;
+      if (!vis) continue;
+
+      let cx = st.anchorX;
+      let cy = st.anchorY;
+      if (st.anchorPartRole === 'head_base') {
+        evalHeadWarpCage(headCage, cx, cy, cageDelta);
+        cx += cageDelta[0];
+        cy += cageDelta[1];
+        const [rxH, ryH] = rotateIsotropic(cx, cy, lm.headPivot.x, lm.headPivot.y, cosH, sinH, aspect);
+        cx = rxH;
+        cy = ryH - p.breath * 0.0075;
+      }
+
+      const [bx, by] = rotateIsotropic(cx, cy, 0.5, 0.98, cosB, sinB, aspect);
+      cx = bx + (p.bodyAngleX / 10.0) * 0.036 * (1 - cy);
+      cy = by - ((p.bodyAngleY ?? 0) / 10.0) * 0.032 * (1 - cy);
+      if (Math.abs(squashVal) > 0.0005) {
+        cx = 0.5 + (cx - 0.5) * sx;
+        cy = 0.96 + (cy - 0.96) * sy;
+      }
+      cy = 0.98 + (cy - 0.98) * bounceSquash + bounceY;
+
+      const halfH = 0.048 * Math.max(0.4, Math.min(2.0, st.scale || 1));
+      const halfW = halfH / Math.max(0.35, aspect);
+      const rotRad = ((st.rotationDeg ?? 0) * Math.PI) / 180 + (st.anchorPartRole === 'head_base' ? azRad : bodyZRad);
+      const cr = Math.cos(rotRad);
+      const sr = Math.sin(rotRad);
+      const corners: Array<[number, number]> = [
+        [-halfW, -halfH],
+        [halfW, -halfH],
+        [-halfW, halfH],
+        [halfW, halfH],
+      ];
+      const q = this.blushQuad;
+      for (let ci = 0; ci < 4; ci++) {
+        const lx = corners[ci][0] * aspect;
+        const ly = corners[ci][1];
+        q[ci * 2] = cx + (lx * cr - ly * sr) / aspect;
+        q[ci * 2 + 1] = cy + (lx * sr + ly * cr);
+      }
+
+      const tex = this.getOrCreateStickerTex(st.kind);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.blushPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, q, gl.DYNAMIC_DRAW);
+      gl.vertexAttribPointer(this.locPos, 2, gl.FLOAT, false, 0, 0);
+      gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+    }
+  }
+
   public dispose(): void {
     for (const gpu of this.partCache.values()) {
       this.disposePartGPU(gpu);
     }
     this.partCache.clear();
+    for (const tex of this.stickerTexCache.values()) {
+      this.gl.deleteTexture(tex);
+    }
+    this.stickerTexCache.clear();
     this.gl.deleteBuffer(this.blushPosBuf);
     this.gl.deleteBuffer(this.blushUvBuf);
     this.gl.deleteBuffer(this.blushAlphaBuf);

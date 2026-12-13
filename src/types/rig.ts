@@ -70,6 +70,9 @@ export interface RigParams {
   fxChromatic?: number; // 0 .. 1
   fxImpact?: number; // 0 .. 1
   fxBloom?: number; // 0 .. 1
+
+  // V3.0 Sprint 2: 1-Slider Area-Preserving Squash & Stretch (-1 .. 1, default 0)
+  squashStretch?: number;
 }
 
 export interface CustomRigPin {
@@ -115,6 +118,30 @@ export interface AvatarLandmarks {
   waistPivot?: Point2D;
 }
 
+export type PartBlendMode = 'normal' | 'multiply' | 'additive' | 'screen';
+
+export type EmotionStickerKind = 'sweat' | 'anger' | 'sparkle' | 'question' | 'heart' | 'shock';
+
+export interface SocketSticker {
+  id: string;
+  name: string;
+  kind: EmotionStickerKind;
+  anchorPartRole: 'head_base' | 'body';
+  anchorX: number; // 0..1 normalized character coords
+  anchorY: number; // 0..1 normalized character coords
+  scale: number; // 0.4..2.0
+  rotationDeg?: number;
+  visible: boolean;
+}
+
+export interface BatchExportShot {
+  id: string;
+  name: string;
+  startSec: number;
+  endSec: number;
+  format: 'png-seq' | 'png-folder' | 'webp' | 'gif' | 'ffmpeg-prores' | 'ffmpeg-mp4';
+}
+
 export interface RigPart {
   id: string;
   name: string;
@@ -138,6 +165,7 @@ export interface RigPart {
   alignmentWarning?: string;
   variantGroup?: string;
   sourceLayerKey?: string;
+  blendMode?: PartBlendMode; // V3.0 optional blend mode (default 'normal')
 }
 
 export interface AvatarModel {
@@ -149,6 +177,7 @@ export interface AvatarModel {
   parts: RigPart[];
   landmarks: AvatarLandmarks;
   customPins?: CustomRigPin[];
+  stickers?: SocketSticker[]; // V3.0 Socket-Attached 2D Emotion Stickers
   createdWith: 'nano-banana-3' | 'local-smart' | 'preset' | 'psd' | 'png-folder';
   createdAt: number;
   modelNote?: string;

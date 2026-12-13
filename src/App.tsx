@@ -34,16 +34,20 @@ import {
   DEFAULT_POST_FX,
   type AvatarLandmarks,
   type AvatarModel,
+  type BatchExportShot,
   type CustomRigPin,
+  type EmotionStickerKind,
   type ExpressionId,
   type HistoryRecordMeta,
   type MotionId,
   type OnionSkinConfig,
+  type PartBlendMode,
   type PartRole,
   type PostFxSettings,
   type ReferenceBgConfig,
   type RigParams,
   type RigPart,
+  type SocketSticker,
   type StageBackground,
   type UploadDraftRecord,
   type ViewerSettings,
@@ -92,6 +96,7 @@ import {
   evaluateTimeline,
   evaluateTimelinePins,
   evaluateTimelineVisibility,
+  evaluateTimelineZOverrides,
   getActiveParamKeysAtTime,
   loadSavedTimeline,
   loadTimelineMacros,
@@ -111,6 +116,12 @@ import {
   createPuppetTrack,
   type PuppetPrecision,
 } from './utils/puppetRecorder';
+import { lintTimelineProject, type LintReport } from './utils/animationLinter';
+import {
+  checkFfmpegStatus,
+  encodePngFramesViaFfmpeg,
+  type FfmpegStatus,
+} from './utils/ffmpegBridge';
 import {
   type ApiProviderMode,
   checkApiHealth,
@@ -380,6 +391,12 @@ export default function App() {
 
   const timelineParamsRef = useRef<RigParams | null>({ ...DEFAULT_RIG_PARAMS });
   const timelineVisibilityRef = useRef<Record<string, boolean> | null>(null);
+  const timelineZOverridesRef = useRef<Record<string, number> | null>(null);
+  const evaluateTimelineParamsAtRef = useRef<((tSec: number) => RigParams) | null>(null);
+  const [lintReport, setLintReport] = useState<LintReport | null>(null);
+  const [batchShots, setBatchShots] = useState<BatchExportShot[]>([]);
+  const [batchExportProgress, setBatchExportProgress] = useState<string | null>(null);
+  const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null);
   const timelinePinsRef = useRef<CustomRigPin[] | undefined>(undefined);
   const timelinePinsPoolRef = useRef<CustomRigPin[]>([]);
   const loadedAudioFileRef = useRef<File | null>(null);
@@ -1183,8 +1200,11 @@ export default function App() {
       timelineTimeRef.current = nextT;
       if (!timelineParamsRef.current) timelineParamsRef.current = { ...DEFAULT_RIG_PARAMS };
       const tlBase = getTimelineBase();
+      evaluateTimelineParamsAtRef.current = (tSec: number) =>
+        evaluateTimeline(timelineProjectRef.current, tSec, tlBase);
       evaluateTimeline(proj, nextT, tlBase, timelineParamsRef.current);
       timelineVisibilityRef.current = evaluateTimelineVisibility(proj, nextT);
+      timelineZOverridesRef.current = evaluateTimelineZOverrides(proj, nextT);
       timelinePinsRef.current = evaluateTimelinePins(
         proj,
         nextT,
@@ -1236,8 +1256,11 @@ export default function App() {
     setTimelineTime(clamped);
     if (!timelineParamsRef.current) timelineParamsRef.current = { ...DEFAULT_RIG_PARAMS };
     const tlBase = getTimelineBase();
+    evaluateTimelineParamsAtRef.current = (tSec: number) =>
+      evaluateTimeline(timelineProjectRef.current, tSec, tlBase);
     evaluateTimeline(timelineProjectRef.current, clamped, tlBase, timelineParamsRef.current);
     timelineVisibilityRef.current = evaluateTimelineVisibility(timelineProjectRef.current, clamped);
+    timelineZOverridesRef.current = evaluateTimelineZOverrides(timelineProjectRef.current, clamped);
     timelinePinsRef.current = evaluateTimelinePins(
       timelineProjectRef.current,
       clamped,
@@ -1282,6 +1305,7 @@ export default function App() {
           evaluateAt: (tSec) => ({
             params: evaluateTimeline(proj, tSec, base),
             visibility: evaluateTimelineVisibility(proj, tSec),
+            zOverrides: evaluateTimelineZOverrides(proj, tSec),
             customPins: evaluateTimelinePins(proj, tSec, basePins),
           }),
           onProgress: (f, total) => setPngExportProgress(`${Math.round((f / total) * 100)}%`),
@@ -1324,6 +1348,7 @@ export default function App() {
           evaluateAt: (tSec) => ({
             params: evaluateTimeline(proj, tSec, base),
             visibility: evaluateTimelineVisibility(proj, tSec),
+            zOverrides: evaluateTimelineZOverrides(proj, tSec),
             customPins: evaluateTimelinePins(proj, tSec, basePins),
           }),
           onProgress: (f, total) => setPngExportProgress(`${Math.round((f / total) * 100)}%`),
@@ -1359,6 +1384,7 @@ export default function App() {
       const evalAt = (tSec: number) => ({
         params: evaluateTimeline(proj, tSec, base),
         visibility: evaluateTimelineVisibility(proj, tSec),
+        zOverrides: evaluateTimelineZOverrides(proj, tSec),
         customPins: evaluateTimelinePins(proj, tSec, basePins),
       });
       const customLayout =
@@ -1550,6 +1576,266 @@ export default function App() {
     }
     setReferenceBg(null);
   }, []);
+
+  // V3.0 Sprint 2: Per-Part Blend Modes, Socket Emotion Stickers, Animation Linter & Batch FFmpeg Export
+  const handleChangePartBlendMode = useCallback(
+    (partId: string, mode: PartBlendMode) => {
+      setModel((prev) => {
+        const next: AvatarModel = {
+          ...prev,
+          parts: prev.parts.map((p) => (p.id === partId ? { ...p, blendMode: mode } : p)),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
+
+  const handleAddSticker = useCallback(
+    (kind: EmotionStickerKind) => {
+      const labelMap: Record<EmotionStickerKind, string> = {
+        sweat: 'Mồ hôi',
+        anger: 'Gân tức',
+        sparkle: 'Lấp lánh',
+        question: 'Hỏi chấm',
+        heart: 'Trái tim',
+        shock: 'Tia sốc',
+      };
+      setModel((prev) => {
+        const lm = prev.landmarks;
+        const count = (prev.stickers?.length ?? 0) + 1;
+        const st: SocketSticker = {
+          id: `sticker_${Date.now()}_${count}`,
+          name: `${labelMap[kind]} #${count}`,
+          kind,
+          anchorPartRole: 'head_base',
+          anchorX: Math.min(0.92, lm.headCenter.x + lm.faceRadius.rx * 0.85),
+          anchorY: Math.max(0.08, lm.headCenter.y - lm.faceRadius.ry * 0.7),
+          scale: 0.9,
+          visible: true,
+        };
+        const next: AvatarModel = {
+          ...prev,
+          stickers: [...(prev.stickers ?? []), st],
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+      showToast(`Đã gắn nhãn cảm xúc "${labelMap[kind]}" lên đầu (có thể bật/tắt bằng + Vis trên Timeline)`);
+    },
+    [schedulePersistModelEdit, showToast]
+  );
+
+  const handleUpdateSticker = useCallback(
+    (id: string, patch: Partial<SocketSticker>) => {
+      setModel((prev) => {
+        const next: AvatarModel = {
+          ...prev,
+          stickers: (prev.stickers ?? []).map((s) => (s.id === id ? { ...s, ...patch } : s)),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
+
+  const handleRemoveSticker = useCallback(
+    (id: string) => {
+      setModel((prev) => {
+        const next: AvatarModel = {
+          ...prev,
+          stickers: (prev.stickers ?? []).filter((s) => s.id !== id),
+        };
+        schedulePersistModelEdit(next);
+        return next;
+      });
+    },
+    [schedulePersistModelEdit]
+  );
+
+  const handleRunLinter = useCallback(() => {
+    const report = lintTimelineProject(
+      timelineProjectRef.current,
+      modelRef.current,
+      getTimelineBase()
+    );
+    setLintReport(report);
+    if (report.issues.length === 0) {
+      showToast('Animation Linter: 0 lỗi, 0 cảnh báo — sẵn sàng xuất!');
+    } else {
+      showToast(
+        `Animation Linter: ${report.errorCount} lỗi, ${report.warningCount} cảnh báo.`
+      );
+    }
+  }, [getTimelineBase, showToast]);
+
+  const handleCheckFfmpegStatus = useCallback(async () => {
+    const st = await checkFfmpegStatus();
+    setFfmpegStatus(st);
+  }, []);
+
+  const handleRunBatchExport = useCallback(async () => {
+    if (batchExportProgress) return;
+    const proj = timelineProjectRef.current;
+    const shots: BatchExportShot[] =
+      batchShots.length > 0
+        ? batchShots
+        : [
+            {
+              id: 'default_shot',
+              name: `${modelRef.current.name}_shot01`,
+              startSec: proj.workArea?.enabled ? proj.workArea.startSec : 0,
+              endSec: proj.workArea?.enabled ? proj.workArea.endSec : proj.durationSec,
+              format: 'png-seq',
+            },
+          ];
+
+    setTimelinePlaying(false);
+    const base = getTimelineBase();
+    const basePins = modelRef.current.customPins;
+    const evalAt = (tSec: number) => ({
+      params: evaluateTimeline(proj, tSec, base),
+      visibility: evaluateTimelineVisibility(proj, tSec),
+      zOverrides: evaluateTimelineZOverrides(proj, tSec),
+      customPins: evaluateTimelinePins(proj, tSec, basePins),
+    });
+
+    let completed = 0;
+    try {
+      for (let idx = 0; idx < shots.length; idx++) {
+        const shot = shots[idx];
+        const safeStart = Math.max(0, Math.min(proj.durationSec - 0.05, shot.startSec));
+        const safeEnd = Math.max(safeStart + 0.05, Math.min(proj.durationSec, shot.endSec));
+        const safeName = (shot.name || `shot_${idx + 1}`).replace(/[\\/:*?"<>|\s]+/g, '_');
+        const prefix = `[${idx + 1}/${shots.length}] ${safeName}`;
+        setBatchExportProgress(`${prefix} 0%`);
+
+        if (shot.format === 'ffmpeg-prores' || shot.format === 'ffmpeg-mp4') {
+          const st = ffmpegStatus ?? (await checkFfmpegStatus());
+          setFfmpegStatus(st);
+          if (st.available) {
+            const batch = await stageRef.current?.exportRangePngBlobs({
+              transparent: shot.format === 'ffmpeg-prores',
+              fps: 60,
+              startSec: safeStart,
+              endSec: safeEnd,
+              framing: exportFraming,
+              resolution: exportResolution,
+              seamlessLoop: seamlessLoopExport,
+              evaluateAt: evalAt,
+              onProgress: (f, total) =>
+                setBatchExportProgress(`${prefix} ${Math.round((f / total) * 80)}%`),
+            });
+            if (batch && batch.blobs.length > 0) {
+              setBatchExportProgress(`${prefix} FFmpeg...`);
+              const enc = await encodePngFramesViaFfmpeg({
+                format: shot.format === 'ffmpeg-prores' ? 'prores4444' : 'mp4-h264',
+                fps: 60,
+                filename: safeName,
+                pngBlobs: batch.blobs,
+              });
+              if (enc.ok) {
+                const url = URL.createObjectURL(enc.blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${safeName}.${enc.ext}`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 4000);
+                completed++;
+                continue;
+              }
+              showToast(`FFmpeg lỗi (${enc.reason}) — tự fallback sang PNG Sequence ZIP`);
+            }
+          } else {
+            showToast(`Chưa cài FFmpeg cục bộ — shot "${safeName}" tự fallback sang PNG Sequence ZIP`);
+          }
+          const fallbackZip = await stageRef.current?.exportPngSequence({
+            transparent: true,
+            fps: 60,
+            startSec: safeStart,
+            durationSec: safeEnd,
+            framing: exportFraming,
+            resolution: exportResolution,
+            target: 'zip',
+            seamlessLoop: seamlessLoopExport,
+            evaluateAt: evalAt,
+            onProgress: (f, total) =>
+              setBatchExportProgress(`${prefix} ${Math.round((f / total) * 100)}%`),
+          });
+          if (fallbackZip?.blob) {
+            const url = URL.createObjectURL(fallbackZip.blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${safeName}_png_seq.zip`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+            completed++;
+          }
+          continue;
+        }
+
+        if (shot.format === 'webp' || shot.format === 'gif') {
+          const animMaxDim =
+            exportResolution === '4k' ? 960 : exportResolution === '2k' ? 720 : exportResolution === '720p' ? 480 : 540;
+          const res = await stageRef.current?.exportAnimated({
+            format: shot.format,
+            transparent: true,
+            fps: 15,
+            maxDimension: animMaxDim,
+            durationSec: safeEnd - safeStart,
+            framing: exportFraming,
+            seamlessLoop: seamlessLoopExport,
+            evaluateAt: (localT) => evalAt(safeStart + localT),
+            onProgress: (f, total) =>
+              setBatchExportProgress(`${prefix} ${Math.round((f / total) * 100)}%`),
+          });
+          if (res) {
+            const url = URL.createObjectURL(res.blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${safeName}.${res.ext}`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+            completed++;
+          }
+          continue;
+        }
+
+        const useFolder = shot.format === 'png-folder' && supportsDirectoryExport();
+        const res = await stageRef.current?.exportPngSequence({
+          transparent: true,
+          fps: 60,
+          startSec: safeStart,
+          durationSec: safeEnd,
+          framing: exportFraming,
+          resolution: exportResolution,
+          target: useFolder ? 'folder' : 'zip',
+          seamlessLoop: seamlessLoopExport,
+          evaluateAt: evalAt,
+          onProgress: (f, total) =>
+            setBatchExportProgress(`${prefix} ${Math.round((f / total) * 100)}%`),
+        });
+        if (res?.blob) {
+          const url = URL.createObjectURL(res.blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${safeName}_png_seq.zip`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          completed++;
+        } else if (res?.dirName) {
+          completed++;
+        }
+      }
+      showToast(`Xuất hàng loạt hoàn tất: ${completed}/${shots.length} shot.`);
+    } catch (err: any) {
+      showToast(err?.message || 'Xuất hàng loạt bị gián đoạn.');
+    } finally {
+      setBatchExportProgress(null);
+    }
+  }, [batchExportProgress, batchShots, exportFraming, exportResolution, ffmpegStatus, getTimelineBase, seamlessLoopExport, showToast]);
 
   const handleExportProjectZip = useCallback(async () => {
     if (isExportingProject) return;
@@ -2987,6 +3273,7 @@ export default function App() {
                   hasApiKey={hasApiKey}
                   onTogglePartVisible={handleTogglePartVisible}
 onUpdatePartTint={handleUpdatePartTint}
+                  onChangePartBlendMode={handleChangePartBlendMode}
                   onMovePartZ={handleMovePartZ}
                   onHighlightPart={setHighlightedPartId}
                   onRegeneratePart={handleRegeneratePart}
@@ -3020,6 +3307,7 @@ onUpdatePartTint={handleUpdatePartTint}
               hasApiKey={hasApiKey}
               onTogglePartVisible={handleTogglePartVisible}
 onUpdatePartTint={handleUpdatePartTint}
+                  onChangePartBlendMode={handleChangePartBlendMode}
               onMovePartZ={handleMovePartZ}
               onHighlightPart={setHighlightedPartId}
               onRegeneratePart={handleRegeneratePart}
@@ -3095,6 +3383,7 @@ onUpdatePartTint={handleUpdatePartTint}
                       hasApiKey={hasApiKey}
                       onTogglePartVisible={handleTogglePartVisible}
 onUpdatePartTint={handleUpdatePartTint}
+                  onChangePartBlendMode={handleChangePartBlendMode}
                       onMovePartZ={handleMovePartZ}
                       onHighlightPart={setHighlightedPartId}
                       onRegeneratePart={handleRegeneratePart}
@@ -3148,6 +3437,10 @@ onUpdatePartTint={handleUpdatePartTint}
                   onLoadReferenceBg={handleLoadReferenceBg}
                   onChangeReferenceBg={handleChangeReferenceBg}
                   onClearReferenceBg={handleClearReferenceBg}
+                  stickers={model.stickers}
+                  onAddSticker={handleAddSticker}
+                  onUpdateSticker={handleUpdateSticker}
+                  onRemoveSticker={handleRemoveSticker}
                 />
               </div>
 
@@ -3221,6 +3514,16 @@ onUpdatePartTint={handleUpdatePartTint}
                   onChangePuppetPrecision={setPuppetPrecision}
                   onTogglePuppetRecord={handleTogglePuppetRecord}
                   onMultiBandAudioReactive={handleMultiBandAudioReactive}
+                  stickers={model.stickers}
+                  lintReport={lintReport}
+                  onRunLinter={handleRunLinter}
+                  onClearLintReport={() => setLintReport(null)}
+                  batchShots={batchShots}
+                  onChangeBatchShots={setBatchShots}
+                  onRunBatchExport={handleRunBatchExport}
+                  batchExportProgress={batchExportProgress}
+                  ffmpegStatus={ffmpegStatus}
+                  onCheckFfmpegStatus={handleCheckFfmpegStatus}
                 />
               </div>
             </div>
@@ -3263,7 +3566,10 @@ onUpdatePartTint={handleUpdatePartTint}
               timelineActive={workspaceTab === 'timeline'}
               timelineParamsRef={timelineParamsRef}
               timelineVisibilityRef={timelineVisibilityRef}
+              timelineZOverridesRef={timelineZOverridesRef}
               timelinePinsRef={timelinePinsRef}
+              timelineTimeRef={timelineTimeRef}
+              evaluateTimelineParamsAtRef={evaluateTimelineParamsAtRef}
               smartLinks={smartLinks}
               showRigPins={workspaceTab === 'timeline' && showRigPins}
               placingRigPin={workspaceTab === 'timeline' && placingRigPin}
@@ -3561,6 +3867,16 @@ onUpdatePartTint={handleUpdatePartTint}
                 onChangePuppetPrecision={setPuppetPrecision}
                 onTogglePuppetRecord={handleTogglePuppetRecord}
                 onMultiBandAudioReactive={handleMultiBandAudioReactive}
+                stickers={model.stickers}
+                lintReport={lintReport}
+                onRunLinter={handleRunLinter}
+                onClearLintReport={() => setLintReport(null)}
+                batchShots={batchShots}
+                onChangeBatchShots={setBatchShots}
+                onRunBatchExport={handleRunBatchExport}
+                batchExportProgress={batchExportProgress}
+                ffmpegStatus={ffmpegStatus}
+                onCheckFfmpegStatus={handleCheckFfmpegStatus}
               />
             </div>
           )}
@@ -3728,6 +4044,10 @@ onUpdatePartTint={handleUpdatePartTint}
             onLoadReferenceBg={handleLoadReferenceBg}
             onChangeReferenceBg={handleChangeReferenceBg}
             onClearReferenceBg={handleClearReferenceBg}
+            stickers={model.stickers}
+            onAddSticker={handleAddSticker}
+            onUpdateSticker={handleUpdateSticker}
+            onRemoveSticker={handleRemoveSticker}
           />
         )}
       </div>
@@ -3755,6 +4075,7 @@ onUpdatePartTint={handleUpdatePartTint}
               hasApiKey={hasApiKey}
               onTogglePartVisible={handleTogglePartVisible}
 onUpdatePartTint={handleUpdatePartTint}
+                  onChangePartBlendMode={handleChangePartBlendMode}
               onMovePartZ={handleMovePartZ}
               onHighlightPart={setHighlightedPartId}
               onRegeneratePart={handleRegeneratePart}
@@ -3847,6 +4168,10 @@ onUpdatePartTint={handleUpdatePartTint}
               onLoadReferenceBg={handleLoadReferenceBg}
               onChangeReferenceBg={handleChangeReferenceBg}
               onClearReferenceBg={handleClearReferenceBg}
+              stickers={model.stickers}
+              onAddSticker={handleAddSticker}
+              onUpdateSticker={handleUpdateSticker}
+              onRemoveSticker={handleRemoveSticker}
               onClose={() => setMobileSheet('none')}
             />
           </div>

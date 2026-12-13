@@ -29,10 +29,12 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_POST_FX,
+  type EmotionStickerKind,
   type OnionSkinConfig,
   type PostFxSettings,
   type ReferenceBgConfig,
   type RigParams,
+  type SocketSticker,
   type SteppedTimingMode,
 } from '../types/rig';
 import { useI18n } from '../i18n/I18nContext';
@@ -79,6 +81,10 @@ interface ParamSidebarProps {
   onLoadReferenceBg?: (file: File) => void;
   onChangeReferenceBg?: (patch: Partial<ReferenceBgConfig>) => void;
   onClearReferenceBg?: () => void;
+  stickers?: SocketSticker[];
+  onAddSticker?: (kind: EmotionStickerKind) => void;
+  onUpdateSticker?: (id: string, patch: Partial<SocketSticker>) => void;
+  onRemoveSticker?: (id: string) => void;
 }
 
 type SidebarMode = 'params' | 'tools';
@@ -354,6 +360,10 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
   onLoadReferenceBg,
   onChangeReferenceBg,
   onClearReferenceBg,
+  stickers,
+  onAddSticker,
+  onUpdateSticker,
+  onRemoveSticker,
 }) => {
   const refBgInputRef = useRef<HTMLInputElement>(null);
   const activeFx = postFx ?? DEFAULT_POST_FX;
@@ -755,6 +765,25 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
                         }}
                         className="font-mono-num text-[10px] text-[#1A1917] bg-white border border-[#DFD9CE] focus:border-[#254EDB] rounded px-1 py-0.5 w-[46px] text-right focus:outline-none shrink-0"
                       />
+                      <input
+                        type="number"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={rule.delaySec ? Number(rule.delaySec.toFixed(2)) : 0}
+                        placeholder="0s"
+                        title="Độ trễ Follow-Through (giây)"
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (Number.isNaN(parsed)) return;
+                          const clamped = Math.max(0, Math.min(1, parsed));
+                          const next = smartLinks.map((r) =>
+                            r.id === rule.id ? { ...r, delaySec: clamped } : r
+                          );
+                          onChangeSmartLinks(next);
+                        }}
+                        className="font-mono-num text-[10px] text-[#1A1917] bg-white border border-[#DFD9CE] focus:border-[#254EDB] rounded px-1 py-0.5 w-[42px] text-right focus:outline-none shrink-0"
+                      />
                       <button
                         type="button"
                         onClick={() =>
@@ -830,6 +859,163 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
                       </button>
                     </div>
                   </div>
+                </div>
+              </SectionCard>
+            )}
+
+            {onAddSticker && (
+              <SectionCard
+                id="stickers"
+                title="Nhãn cảm xúc (Stickers)"
+                colorClass="text-[#DB2777]"
+                icon={<Smile className="w-3 h-3" />}
+                rightBadge={
+                  <span className="font-mono-num text-[9.5px] text-[#DB2777] bg-[#FDF2F8] border border-[#DB2777]/20 rounded px-1.5 py-0.5">
+                    {stickers?.length ?? 0}
+                  </span>
+                }
+                open={Boolean(sections.stickers)}
+                onToggle={() => toggleSec('stickers')}
+              >
+                <div className="space-y-2 pt-1">
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { kind: 'sweat', label: '💧 Mồ hôi' },
+                        { kind: 'anger', label: '💢 Tức' },
+                        { kind: 'sparkle', label: '✨ Lấp lánh' },
+                        { kind: 'question', label: '❓ Hỏi' },
+                        { kind: 'heart', label: '💖 Tim' },
+                        { kind: 'shock', label: '⚡ Sốc' },
+                      ] as Array<{ kind: EmotionStickerKind; label: string }>
+                    ).map((item) => (
+                      <button
+                        key={item.kind}
+                        type="button"
+                        onClick={() => onAddSticker(item.kind)}
+                        className="px-1.5 py-1 rounded-md border border-[#E5E0D6] bg-[#FAF8F4] hover:border-[#DB2777]/50 hover:bg-[#FDF2F8] text-[10px] font-medium text-[#2A2825] transition cursor-pointer truncate"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {stickers && stickers.length > 0 && (
+                    <div className="space-y-1.5">
+                      {stickers.map((st) => (
+                        <div
+                          key={st.id}
+                          className="rounded-md border border-[#ECE7DE] bg-[#FAF8F4] px-1.5 py-1 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10.5px] font-medium text-[#1A1917] truncate">
+                              {st.name}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSticker?.(st.id, { visible: !st.visible })
+                                }
+                                title={st.visible ? 'Ẩn sticker' : 'Hiện sticker'}
+                                className="p-0.5 rounded border border-[#DFD9CE] bg-white hover:bg-[#F1EDE5] text-[#4C4843] cursor-pointer"
+                              >
+                                {st.visible ? (
+                                  <Eye className="w-3 h-3" />
+                                ) : (
+                                  <EyeOff className="w-3 h-3 text-[#9E978D]" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSticker?.(st.id, {
+                                    anchorPartRole:
+                                      st.anchorPartRole === 'head_base' ? 'body' : 'head_base',
+                                  })
+                                }
+                                title="Gắn theo Đầu hoặc Thân"
+                                className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold cursor-pointer ${
+                                  st.anchorPartRole === 'head_base'
+                                    ? 'border-[#DB2777]/35 bg-[#FDF2F8] text-[#BE185D]'
+                                    : 'border-[#254EDB]/35 bg-[#EEF2FD] text-[#254EDB]'
+                                }`}
+                              >
+                                {st.anchorPartRole === 'head_base' ? 'Đầu' : 'Thân'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onRemoveSticker?.(st.id)}
+                                title="Xóa sticker"
+                                className="text-[#9B958B] hover:text-[#DC2626] px-1 text-[12px] leading-none font-semibold cursor-pointer"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1 text-[9.5px]">
+                            <label className="flex items-center gap-1 bg-white border border-[#DFD9CE] rounded px-1 py-0.5">
+                              <span className="text-[#7A746B]">X</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={1}
+                                step={0.02}
+                                value={Number(st.anchorX.toFixed(2))}
+                                onChange={(e) => {
+                                  const v = parseFloat(e.target.value);
+                                  if (!Number.isNaN(v)) {
+                                    onUpdateSticker?.(st.id, {
+                                      anchorX: Math.max(0, Math.min(1, v)),
+                                    });
+                                  }
+                                }}
+                                className="w-full min-w-0 font-mono-num text-right text-[#1A1917] focus:outline-none"
+                              />
+                            </label>
+                            <label className="flex items-center gap-1 bg-white border border-[#DFD9CE] rounded px-1 py-0.5">
+                              <span className="text-[#7A746B]">Y</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={1}
+                                step={0.02}
+                                value={Number(st.anchorY.toFixed(2))}
+                                onChange={(e) => {
+                                  const v = parseFloat(e.target.value);
+                                  if (!Number.isNaN(v)) {
+                                    onUpdateSticker?.(st.id, {
+                                      anchorY: Math.max(0, Math.min(1, v)),
+                                    });
+                                  }
+                                }}
+                                className="w-full min-w-0 font-mono-num text-right text-[#1A1917] focus:outline-none"
+                              />
+                            </label>
+                            <label className="flex items-center gap-1 bg-white border border-[#DFD9CE] rounded px-1 py-0.5">
+                              <span className="text-[#7A746B]">S</span>
+                              <input
+                                type="number"
+                                min={0.4}
+                                max={2}
+                                step={0.05}
+                                value={Number(st.scale.toFixed(2))}
+                                onChange={(e) => {
+                                  const v = parseFloat(e.target.value);
+                                  if (!Number.isNaN(v)) {
+                                    onUpdateSticker?.(st.id, {
+                                      scale: Math.max(0.4, Math.min(2, v)),
+                                    });
+                                  }
+                                }}
+                                className="w-full min-w-0 font-mono-num text-right text-[#1A1917] focus:outline-none"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </SectionCard>
             )}
@@ -1565,6 +1751,17 @@ export const ParamSidebar: React.FC<ParamSidebarProps> = ({
                 step={0.05}
                 warm
                 onChange={(v) => onParamChange('wind', v)}
+              />
+              <FaderRow
+                {...rowExtra('squashStretch')}
+                label="Squash & Stretch"
+                paramCode="Squash"
+                value={params.squashStretch ?? 0}
+                min={-1}
+                max={1}
+                step={0.02}
+                warm
+                onChange={(v) => onParamChange('squashStretch', v)}
               />
             </SectionCard>
           </>

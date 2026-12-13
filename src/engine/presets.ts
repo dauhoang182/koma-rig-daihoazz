@@ -39,6 +39,7 @@ export const DEFAULT_RIG_PARAMS: RigParams = {
   fxChromatic: 0,
   fxImpact: 0,
   fxBloom: 0,
+  squashStretch: 0,
 };
 
 export interface ExpressionPreset {

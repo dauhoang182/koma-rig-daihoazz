@@ -3,6 +3,8 @@ import express from 'express';
 import cors from 'cors';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   type ApiProviderMode,
@@ -104,7 +106,14 @@ const app = express();
 const PORT = parsePortArg();
 
 app.use(cors());
-app.use(express.json({ limit: '40mb' }));
+const defaultJsonParser = express.json({ limit: '40mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/ffmpeg/encode') {
+    next();
+    return;
+  }
+  defaultJsonParser(req, res, next);
+});
 
 app.get('/api/health', (req, res) => {
   const cfg = resolveProviderConfig(req);
@@ -424,6 +433,202 @@ app.post('/api/recursive/edit', async (req, res) => {
   } catch (err: any) {
     console.error('[API /recursive/edit]', err);
     res.status(500).json({ error: formatUpstreamError(err, '图层补全/清理失败。') });
+  }
+});
+
+// Local FFmpeg Bridge (ProRes 4444 alpha & H.264 MP4)
+interface FfmpegStatusCache {
+  available: boolean;
+  version: string | null;
+}
+
+let cachedFfmpegStatus: FfmpegStatusCache | null = null;
+let ffmpegCheckPromise: Promise<FfmpegStatusCache> | null = null;
+
+function getFfmpegStatus(): Promise<FfmpegStatusCache> {
+  if (cachedFfmpegStatus) return Promise.resolve(cachedFfmpegStatus);
+  if (ffmpegCheckPromise) return ffmpegCheckPromise;
+
+  ffmpegCheckPromise = new Promise<FfmpegStatusCache>((resolve) => {
+    let settled = false;
+    const finish = (status: FfmpegStatusCache) => {
+      if (settled) return;
+      settled = true;
+      cachedFfmpegStatus = status;
+      ffmpegCheckPromise = null;
+      resolve(status);
+    };
+
+    let proc: ReturnType<typeof spawn>;
+    try {
+      proc = spawn('ffmpeg', ['-version'], { windowsHide: true });
+    } catch {
+      finish({ available: false, version: null });
+      return;
+    }
+
+    let stdout = '';
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+      finish({ available: false, version: null });
+    }, 5000);
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      if (stdout.length < 512) {
+        stdout += chunk.toString('utf8');
+      }
+    });
+    proc.on('error', () => {
+      clearTimeout(timer);
+      finish({ available: false, version: null });
+    });
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        const firstLine = stdout.split(/\r?\n/)[0]?.trim() || 'ffmpeg';
+        finish({ available: true, version: firstLine });
+      } else {
+        finish({ available: false, version: null });
+      }
+    });
+  });
+
+  return ffmpegCheckPromise;
+}
+
+function runFfmpeg(args: string[], cwd: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn('ffmpeg', args, { cwd, windowsHide: true });
+    let stderrTail = '';
+
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail += chunk.toString('utf8');
+      if (stderrTail.length > 4096) {
+        stderrTail = stderrTail.slice(-4096);
+      }
+    });
+    proc.on('error', (err) => reject(err));
+    proc.on('close', (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`ffmpeg exited with code ${code}: ${stderrTail.slice(-600)}`));
+      }
+    });
+  });
+}
+
+app.get('/api/ffmpeg/status', async (_req, res) => {
+  const status = await getFfmpegStatus();
+  res.json(status);
+});
+
+app.post('/api/ffmpeg/encode', express.json({ limit: '250mb' }), async (req, res) => {
+  const status = await getFfmpegStatus();
+  if (!status.available) {
+    res.status(503).json({ error: 'FFmpeg not installed locally', fallback: 'png-seq' });
+    return;
+  }
+
+  const { format, fps, filename, framesBase64 } = req.body || {};
+  if (format !== 'prores4444' && format !== 'mp4-h264') {
+    res.status(400).json({ error: 'Định dạng FFmpeg không hợp lệ (prores4444 | mp4-h264).' });
+    return;
+  }
+  const numericFps = Number(fps);
+  if (!Number.isFinite(numericFps) || numericFps <= 0 || numericFps > 240) {
+    res.status(400).json({ error: 'Giá trị FPS không hợp lệ.' });
+    return;
+  }
+  if (!Array.isArray(framesBase64) || framesBase64.length === 0) {
+    res.status(400).json({ error: 'Thiếu danh sách khung hình PNG.' });
+    return;
+  }
+
+  const safeFps = Math.max(1, Math.min(240, Math.round(numericFps * 100) / 100));
+  const isProres = format === 'prores4444';
+  const ext = isProres ? 'mov' : 'mp4';
+  const outName = isProres ? 'out.mov' : 'out.mp4';
+  const rawBaseName = typeof filename === 'string' && filename.trim() ? filename.trim() : 'komarig-export';
+  const cleanBaseName = rawBaseName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]+/g, '_') || 'komarig-export';
+  const downloadFilename = `${cleanBaseName}.${ext}`;
+
+  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'komarig-ffmpeg-'));
+  try {
+    for (let i = 0; i < framesBase64.length; i++) {
+      const item = framesBase64[i];
+      if (typeof item !== 'string' || !item) {
+        res.status(400).json({ error: `Khung hình #${i} không hợp lệ.` });
+        return;
+      }
+      const commaIdx = item.startsWith('data:') ? item.indexOf(',') : -1;
+      const base64Data = commaIdx >= 0 ? item.slice(commaIdx + 1) : item;
+      const framePath = path.join(tmpDir, `frame_${String(i).padStart(4, '0')}.png`);
+      await fs.promises.writeFile(framePath, Buffer.from(base64Data, 'base64'));
+    }
+
+    const args = isProres
+      ? [
+          '-y',
+          '-framerate',
+          String(safeFps),
+          '-i',
+          'frame_%04d.png',
+          '-c:v',
+          'prores_ks',
+          '-profile:v',
+          '4444',
+          '-pix_fmt',
+          'yuva444p10le',
+          '-qscale:v',
+          '9',
+          outName,
+        ]
+      : [
+          '-y',
+          '-framerate',
+          String(safeFps),
+          '-i',
+          'frame_%04d.png',
+          '-c:v',
+          'libx264',
+          '-pix_fmt',
+          'yuv420p',
+          '-crf',
+          '16',
+          '-movflags',
+          '+faststart',
+          outName,
+        ];
+
+    await runFfmpeg(args, tmpDir);
+
+    const outPath = path.join(tmpDir, outName);
+    const stat = await fs.promises.stat(outPath);
+    res.setHeader('Content-Type', isProres ? 'video/quicktime' : 'video/mp4');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadFilename}"`);
+
+    await new Promise<void>((resolve, reject) => {
+      const stream = fs.createReadStream(outPath);
+      const done = () => resolve();
+      stream.on('error', reject);
+      res.on('error', reject);
+      res.on('finish', done);
+      res.on('close', done);
+      stream.pipe(res);
+    });
+  } catch (err: any) {
+    console.error('[API /ffmpeg/encode]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: err?.message || 'FFmpeg encode failed' });
+    }
+  } finally {
+    await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
 });
 
