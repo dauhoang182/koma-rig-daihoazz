@@ -109,14 +109,17 @@ export function detectAudioPeaks(
 export class TimelineAudioPlayer {
   private source: AudioBufferSourceNode | null = null;
   private dest: MediaStreamAudioDestinationNode | null = null;
+  private startedAtCtxTime = 0;
+  private startedOffsetSec = 0;
+  private playing = false;
 
   public start(buffer: AudioBuffer, offsetSec: number, captureStream = false): MediaStreamTrack | null {
     this.stop();
-    const ctx = getSharedAudioContext();
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
+    if (offsetSec >= buffer.duration - 0.02) {
+      return null;
     }
-    const safeOffset = Math.max(0, Math.min(Math.max(0, buffer.duration - 0.02), offsetSec));
+    const ctx = getSharedAudioContext();
+    const safeOffset = Math.max(0, offsetSec);
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.connect(ctx.destination);
@@ -128,14 +131,45 @@ export class TimelineAudioPlayer {
       audioTrack = this.dest.stream.getAudioTracks()[0] || null;
     }
 
-    src.start(0, safeOffset);
     this.source = src;
+    this.startedOffsetSec = safeOffset;
+    this.startedAtCtxTime = ctx.currentTime;
+    this.playing = true;
+
+    src.onended = () => {
+      if (this.source === src) {
+        this.playing = false;
+      }
+    };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => {
+        if (this.source === src) {
+          this.startedAtCtxTime = ctx.currentTime;
+        }
+      });
+    }
+
+    src.start(0, safeOffset);
     return audioTrack;
   }
 
+  /**
+   * Returns current playback timestamp anchored to AudioContext hardware clock,
+   * or null if no audio is actively running (caller falls back to rAF dt).
+   */
+  public getPlaybackTimeSec(): number | null {
+    if (!this.playing || !this.source || !sharedAudioCtx || sharedAudioCtx.state !== 'running') {
+      return null;
+    }
+    return this.startedOffsetSec + Math.max(0, sharedAudioCtx.currentTime - this.startedAtCtxTime);
+  }
+
   public stop(): void {
+    this.playing = false;
     if (this.source) {
       try {
+        this.source.onended = null;
         this.source.stop();
         this.source.disconnect();
       } catch {

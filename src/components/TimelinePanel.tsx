@@ -28,8 +28,13 @@ import {
   Columns3,
   ChevronDown,
   FileArchive,
+  Folder,
 } from 'lucide-react';
 import type { RigParams } from '../types/rig';
+import {
+  supportsDirectoryExport,
+  type RecordingFramingMode,
+} from '../utils/stageRecorder';
 import {
   type ClipCurve,
   type TimelineClip,
@@ -43,7 +48,7 @@ import type { LoadedAudioTrack } from '../engine/audioTimeline';
 import { Tip } from './ui/Tip';
 
 export type TimelineLayoutMode = 'portrait-right' | 'portrait-left' | 'classic';
-export type TimelineExportMode = 'video' | 'alpha' | 'png-seq';
+export type TimelineExportMode = 'video' | 'alpha' | 'png-seq' | 'png-folder';
 
 interface TimelinePanelProps {
   project: TimelineProject;
@@ -52,6 +57,7 @@ interface TimelinePanelProps {
   isLooping: boolean;
   isTimelineRecording: boolean;
   pngExportProgress: string | null;
+  exportFraming: RecordingFramingMode;
   selectedClipId: string | null;
   currentParams: RigParams;
   snapSec: number;
@@ -66,6 +72,7 @@ interface TimelinePanelProps {
   onTogglePlay: () => void;
   onToggleLoop: () => void;
   onRecordTimeline: (mode: TimelineExportMode) => void;
+  onChangeExportFraming: (mode: RecordingFramingMode) => void;
   onSelectClip: (clipId: string | null) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -146,6 +153,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   isLooping,
   isTimelineRecording,
   pngExportProgress,
+  exportFraming,
   selectedClipId,
   currentParams,
   snapSec,
@@ -160,6 +168,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onTogglePlay,
   onToggleLoop,
   onRecordTimeline,
+  onChangeExportFraming,
   onSelectClip,
   onUndo,
   onRedo,
@@ -902,8 +911,34 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             {exportMenuOpen && (
               <div
                 onMouseLeave={() => setExportMenuOpen(false)}
-                className="absolute right-0 bottom-full mb-1 w-48 rounded-lg border border-[#DFD9CE] bg-white p-1 shadow-xl z-50 text-[11px]"
+                className="absolute right-0 bottom-full mb-1 w-60 rounded-lg border border-[#DFD9CE] bg-white p-1.5 shadow-xl z-50 text-[11px]"
               >
+                <div className="px-1.5 pb-1.5 mb-1 border-b border-[#EAE5DC]">
+                  <div className="text-[10px] font-medium text-[#7A746B] mb-1">Khung hình xuất</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'tight', label: 'Cắt gọn', title: 'Cắt sát nhân vật ở frame đầu' },
+                        { id: 'full-stage', label: 'Full Stage', title: 'Giữ nguyên toàn bộ khung hình (tránh cắt mép khi zoom/pan)' },
+                        { id: 'timeline-union', label: 'Gộp TL', title: 'Quét cả timeline để cắt gọn đúng vùng di chuyển' },
+                      ] as Array<{ id: RecordingFramingMode; label: string; title: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        title={opt.title}
+                        onClick={() => onChangeExportFraming(opt.id)}
+                        className={`px-1.5 py-1 rounded text-[10px] font-medium cursor-pointer transition-colors ${
+                          exportFraming === opt.id
+                            ? 'bg-[#254EDB] text-white'
+                            : 'bg-[#F5F2EB] text-[#4C4843] hover:bg-[#EAE5DC]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -925,6 +960,27 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 >
                   <Sparkles className="w-3 h-3 text-[#254EDB]" />
                   <span>WebM Alpha (Trong suốt)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    onRecordTimeline('png-folder');
+                  }}
+                  className="w-full text-left px-2 py-1.5 rounded hover:bg-[#F5F2EB] flex items-center justify-between gap-2 text-[#1A1917] cursor-pointer"
+                  title={
+                    supportsDirectoryExport()
+                      ? 'Ghi thẳng từng ảnh PNG ra thư mục (tiết kiệm RAM cho clip dài)'
+                      : 'Trình duyệt không hỗ trợ ghi thư mục, sẽ tự động tải ZIP'
+                  }
+                >
+                  <span className="flex items-center gap-2">
+                    <Folder className="w-3 h-3 text-[#059669]" />
+                    <span>PNG Sequence Thư mục</span>
+                  </span>
+                  <span className="text-[9px] text-[#7A746B]">
+                    {supportsDirectoryExport() ? 'Ít RAM' : 'ZIP'}
+                  </span>
                 </button>
                 <button
                   type="button"

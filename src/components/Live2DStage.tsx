@@ -19,7 +19,11 @@ import { evaluateOrganicIdle } from '../engine/idleChoreographer';
 import { MOTION_PRESETS } from '../engine/presets';
 import {
   StageVideoRecorder,
+  computeTimelineUnionLayout,
+  exportPngSequenceToDirectory,
   exportPngSequenceZip,
+  type RecordingFramingMode,
+  type RecordingLayout,
   type RecordingOptions,
   type RecordingResult,
   type RecordingStartInfo,
@@ -30,13 +34,19 @@ import type { TranslationKey } from '../i18n/translations';
 export interface Live2DStageHandle {
   startRecording: (options?: RecordingOptions) => RecordingStartInfo;
   stopRecording: () => Promise<RecordingResult | null>;
+  computeTimelineUnionLayout: (opts: {
+    durationSec: number;
+    evaluateAt: (timeSec: number) => { params: RigParams; visibility: Record<string, boolean> | null };
+  }) => RecordingLayout | null;
   exportPngSequence: (opts: {
     transparent: boolean;
     fps: number;
     durationSec: number;
+    framing?: RecordingFramingMode;
+    target?: 'zip' | 'folder';
     evaluateAt: (timeSec: number) => { params: RigParams; visibility: Record<string, boolean> | null };
     onProgress?: (frame: number, total: number) => void;
-  }) => Promise<{ blob: Blob; frameCount: number; width: number; height: number }>;
+  }) => Promise<{ blob?: Blob; dirName?: string; frameCount: number; width: number; height: number } | null>;
 }
 
 interface Live2DStageProps {
@@ -213,13 +223,83 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         if (!rec) return null;
         return rec.stop();
       },
+      computeTimelineUnionLayout(opts) {
+        const canvas = canvasRef.current;
+        const renderer = rendererRef.current;
+        if (!canvas || !renderer) return null;
+        const scanPhys = createInitialPhysicsState();
+        const layout = computeTimelineUnionLayout(
+          canvas,
+          modelRef.current,
+          cameraRef.current,
+          opts.durationSec,
+          (timeSec, dt) => {
+            const { params: ep, visibility } = opts.evaluateAt(timeSec);
+            stepPhysics(scanPhys, ep, dt, settingsRef.current.physicsEnabled);
+            const baseCam = cameraRef.current;
+            const shakeAmt = (ep.camShake ?? 0) * 0.015;
+            const effCam: CameraTransform = {
+              zoom: Math.max(0.5, Math.min(3.0, baseCam.zoom * (ep.camZoom ?? 1.0))),
+              panX: baseCam.panX + (ep.camPanX ?? 0) + Math.sin(timeSec * 42) * shakeAmt,
+              panY: baseCam.panY + (ep.camPanY ?? 0) + Math.cos(timeSec * 53) * shakeAmt,
+            };
+            renderer.render(modelRef.current, ep, scanPhys, effCam, {
+              showMesh: false,
+              highlightedPartId: null,
+              ultraMesh: settingsRef.current.ultraMesh,
+              visibilityOverrides: visibility,
+            });
+          }
+        );
+        return layout;
+      },
       async exportPngSequence(opts) {
         const canvas = canvasRef.current;
         const renderer = rendererRef.current;
         if (!canvas || !renderer) {
           throw new Error(tRef.current('stage.notReady'));
         }
-        const exportPhys = createInitialPhysicsState();
+        let exportPhys = createInitialPhysicsState();
+        const renderAtTime = (timeSec: number, dt: number) => {
+          const { params: ep, visibility } = opts.evaluateAt(timeSec);
+          stepPhysics(exportPhys, ep, dt, settingsRef.current.physicsEnabled);
+          const baseCam = cameraRef.current;
+          const shakeAmt = (ep.camShake ?? 0) * 0.015;
+          const effCam: CameraTransform = {
+            zoom: Math.max(0.5, Math.min(3.0, baseCam.zoom * (ep.camZoom ?? 1.0))),
+            panX: baseCam.panX + (ep.camPanX ?? 0) + Math.sin(timeSec * 42) * shakeAmt,
+            panY: baseCam.panY + (ep.camPanY ?? 0) + Math.cos(timeSec * 53) * shakeAmt,
+          };
+          renderer.render(modelRef.current, ep, exportPhys, effCam, {
+            showMesh: false,
+            highlightedPartId: null,
+            ultraMesh: settingsRef.current.ultraMesh,
+            visibilityOverrides: visibility,
+          });
+        };
+        const resetBeforeRender = () => {
+          exportPhys = createInitialPhysicsState();
+        };
+
+        if (opts.target === 'folder') {
+          return exportPngSequenceToDirectory(
+            canvas,
+            modelRef.current,
+            cameraRef.current,
+            settingsRef.current.background,
+            {
+              transparent: opts.transparent,
+              fps: opts.fps,
+              durationSec: opts.durationSec,
+              framing: opts.framing,
+              folderPrefix: modelRef.current.name,
+              onProgress: opts.onProgress,
+              renderAtTime,
+              resetBeforeRender,
+            }
+          );
+        }
+
         return exportPngSequenceZip(
           canvas,
           modelRef.current,
@@ -229,24 +309,10 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             transparent: opts.transparent,
             fps: opts.fps,
             durationSec: opts.durationSec,
+            framing: opts.framing,
             onProgress: opts.onProgress,
-            renderAtTime: (timeSec, dt) => {
-              const { params: ep, visibility } = opts.evaluateAt(timeSec);
-              stepPhysics(exportPhys, ep, dt, settingsRef.current.physicsEnabled);
-              const baseCam = cameraRef.current;
-              const shakeAmt = (ep.camShake ?? 0) * 0.015;
-              const effCam: CameraTransform = {
-                zoom: Math.max(0.5, Math.min(3.0, baseCam.zoom * (ep.camZoom ?? 1.0))),
-                panX: baseCam.panX + (ep.camPanX ?? 0) + Math.sin(timeSec * 42) * shakeAmt,
-                panY: baseCam.panY + (ep.camPanY ?? 0) + Math.cos(timeSec * 53) * shakeAmt,
-              };
-              renderer.render(modelRef.current, ep, exportPhys, effCam, {
-                showMesh: false,
-                highlightedPartId: null,
-                ultraMesh: settingsRef.current.ultraMesh,
-                visibilityOverrides: visibility,
-              });
-            },
+            renderAtTime,
+            resetBeforeRender,
           }
         );
       },
