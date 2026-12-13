@@ -948,6 +948,15 @@ export default function App() {
     let rafId = 0;
     let lastTs = performance.now();
 
+    const initProj = timelineProjectRef.current;
+    if (!isTimelineRecordingRef.current && initProj.workArea?.enabled) {
+      const waStart = Math.max(0, Math.min(initProj.durationSec - 0.1, initProj.workArea.startSec));
+      const waEnd = Math.max(waStart + 0.1, Math.min(initProj.durationSec, initProj.workArea.endSec));
+      if (timelineTimeRef.current < waStart || timelineTimeRef.current >= waEnd - 0.01) {
+        timelineTimeRef.current = waStart;
+      }
+    }
+
     if (audioTrackRef.current && !isTimelineRecordingRef.current) {
       audioPlayerRef.current.start(audioTrackRef.current.buffer, timelineTimeRef.current, false);
     }
@@ -956,10 +965,14 @@ export default function App() {
       const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
       const proj = timelineProjectRef.current;
+      const useWa = !isTimelineRecordingRef.current && Boolean(proj.workArea?.enabled);
+      const loopStart = useWa && proj.workArea ? Math.max(0, Math.min(proj.durationSec - 0.1, proj.workArea.startSec)) : 0;
+      const loopEnd = useWa && proj.workArea ? Math.max(loopStart + 0.1, Math.min(proj.durationSec, proj.workArea.endSec)) : proj.durationSec;
+
       const audioClockSec = audioTrackRef.current ? audioPlayerRef.current.getPlaybackTimeSec() : null;
       let nextT = audioClockSec !== null ? audioClockSec : timelineTimeRef.current + dt;
 
-      if (nextT >= proj.durationSec) {
+      if (nextT >= loopEnd) {
         if (isTimelineRecordingRef.current) {
           timelineTimeRef.current = proj.durationSec;
           setTimelineTime(proj.durationSec);
@@ -967,13 +980,14 @@ export default function App() {
           return;
         }
         if (timelineLoopRef.current) {
-          nextT = nextT % proj.durationSec;
+          const span = Math.max(0.1, loopEnd - loopStart);
+          nextT = loopStart + ((nextT - loopStart) % span);
           if (audioTrackRef.current) {
             audioPlayerRef.current.start(audioTrackRef.current.buffer, nextT, false);
           }
         } else {
-          timelineTimeRef.current = proj.durationSec;
-          setTimelineTime(proj.durationSec);
+          timelineTimeRef.current = loopEnd;
+          setTimelineTime(loopEnd);
           setTimelinePlaying(false);
           return;
         }
@@ -1361,13 +1375,13 @@ export default function App() {
         setTimelinePlaying((v) => !v);
         return;
       }
-      if (e.key === 'ArrowLeft') {
+      if (e.key === 'ArrowLeft' && !e.altKey) {
         e.preventDefault();
         setTimelinePlaying(false);
         handleTimelineSeek(timelineTimeRef.current - (e.shiftKey ? 0.25 : 0.05));
         return;
       }
-      if (e.key === 'ArrowRight') {
+      if (e.key === 'ArrowRight' && !e.altKey) {
         e.preventDefault();
         setTimelinePlaying(false);
         handleTimelineSeek(timelineTimeRef.current + (e.shiftKey ? 0.25 : 0.05));
@@ -2480,6 +2494,7 @@ onUpdatePartTint={handleUpdatePartTint}
                   playheadBarRef={playheadBarRef}
                   timecodeTextRef={timecodeTextRef}
                   timelineScrollRef={timelineScrollRef}
+                  timelineTimeRef={timelineTimeRef}
                   onPushUndoSnapshot={pushTimelineUndoSnapshot}
                   onChangeProject={updateTimelineProject}
                   onSeek={handleTimelineSeek}
@@ -2793,6 +2808,7 @@ onUpdatePartTint={handleUpdatePartTint}
                 playheadBarRef={playheadBarRef}
                   timecodeTextRef={timecodeTextRef}
                   timelineScrollRef={timelineScrollRef}
+                  timelineTimeRef={timelineTimeRef}
                   onPushUndoSnapshot={pushTimelineUndoSnapshot}
                 onChangeProject={updateTimelineProject}
                 onSeek={handleTimelineSeek}
