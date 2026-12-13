@@ -45,6 +45,7 @@ import {
 import type { CustomRigPin, RigParams, RigPart } from '../types/rig';
 import {
   supportsDirectoryExport,
+  type ExportResolutionPreset,
   type RecordingFramingMode,
 } from '../utils/stageRecorder';
 import {
@@ -85,6 +86,7 @@ interface TimelinePanelProps {
   isTimelineRecording: boolean;
   pngExportProgress: string | null;
   exportFraming: RecordingFramingMode;
+  exportResolution?: ExportResolutionPreset;
   selectedClipId: string | null;
   selectedTrackId?: string;
   parts?: RigPart[];
@@ -117,6 +119,7 @@ interface TimelinePanelProps {
   onToggleLoop: () => void;
   onRecordTimeline: (mode: TimelineExportMode) => void;
   onChangeExportFraming: (mode: RecordingFramingMode) => void;
+  onChangeExportResolution?: (res: ExportResolutionPreset) => void;
   onSelectClip: (clipId: string | null) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -225,6 +228,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   isTimelineRecording,
   pngExportProgress,
   exportFraming,
+  exportResolution = '1080p',
   selectedClipId,
   selectedTrackId: controlledTrackId,
   parts,
@@ -254,6 +258,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   onToggleLoop,
   onRecordTimeline,
   onChangeExportFraming,
+  onChangeExportResolution,
   onSelectClip,
   onUndo,
   onRedo,
@@ -1878,7 +1883,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   setMoreMenuOpen(false);
                   setExportMenuOpen((v) => {
                     const next = !v;
-                    if (next) setExportPos(computePopoverPos(exportBtnRef.current, 240, 310));
+                    if (next) setExportPos(computePopoverPos(exportBtnRef.current, 244, 360));
                     return next;
                   });
                 }}
@@ -1926,6 +1931,35 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                       ))}
                     </div>
                   </div>
+                  {onChangeExportResolution && (
+                    <div className="px-1.5 pb-1.5 mb-1 border-b border-[#EAE5DC]">
+                      <div className="text-[10px] font-medium text-[#7A746B] mb-1">Độ phân giải xuất</div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            { id: '720p', label: '720p', title: 'HD 720p (nhẹ, nhanh)' },
+                            { id: '1080p', label: '1080p', title: 'Full HD 1080p (khuyên dùng)' },
+                            { id: '2k', label: '2K', title: 'QHD 1440p (sắc nét)' },
+                            { id: '4k', label: '4K', title: 'UHD 2160p (chất lượng cao nhất)' },
+                          ] as Array<{ id: ExportResolutionPreset; label: string; title: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            title={opt.title}
+                            onClick={() => onChangeExportResolution(opt.id)}
+                            className={`px-1 py-1 rounded text-[10px] font-mono-num font-medium cursor-pointer transition-colors ${
+                              exportResolution === opt.id
+                                ? 'bg-[#254EDB] text-white font-semibold'
+                                : 'bg-[#F5F2EB] text-[#4C4843] hover:bg-[#EAE5DC]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {onToggleSeamlessLoopExport && (
                     <label className="px-2 py-1.5 mb-1 border-b border-[#EAE5DC] flex items-center gap-2 text-[10.5px] text-[#2A2825] cursor-pointer hover:bg-[#F5F2EB] rounded">
                       <input

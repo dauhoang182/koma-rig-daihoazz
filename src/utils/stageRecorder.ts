@@ -3,6 +3,26 @@ import type { AvatarModel, StageBackground } from '../types/rig';
 import type { CameraTransform } from '../engine/live2dRenderer';
 
 export type RecordingFramingMode = 'tight' | 'full-stage' | 'timeline-union';
+export type ExportResolutionPreset = '720p' | '1080p' | '2k' | '4k';
+
+export const EXPORT_RESOLUTION_HEIGHT: Record<ExportResolutionPreset, number> = {
+  '720p': 720,
+  '1080p': 1080,
+  '2k': 1440,
+  '4k': 2160,
+};
+
+export function resolveExportHeight(preset?: ExportResolutionPreset): number {
+  return preset ? (EXPORT_RESOLUTION_HEIGHT[preset] ?? 1080) : 1080;
+}
+
+function resolveVideoBitrate(preset: ExportResolutionPreset | undefined, highBitrate?: boolean): number {
+  const base = highBitrate ? 18_000_000 : 6_000_000;
+  if (preset === '720p') return highBitrate ? 10_000_000 : 4_000_000;
+  if (preset === '2k') return highBitrate ? 28_000_000 : 12_000_000;
+  if (preset === '4k') return highBitrate ? 45_000_000 : 20_000_000;
+  return base;
+}
 
 export interface RecordingLayout {
   crop: CropRect;
@@ -16,6 +36,7 @@ export interface RecordingOptions {
   fps?: number;
   highBitrate?: boolean;
   framing?: RecordingFramingMode;
+  resolution?: ExportResolutionPreset;
   customLayout?: RecordingLayout;
 }
 
@@ -74,11 +95,16 @@ function pickSupportedMimeType(transparent = false): { mimeType: string; ext: 'm
  * Full-stage layout: records the entire WebGL viewport with zero cropping so
  * camera zoom/pan and wide movements never clip the character's head or hands.
  */
-export function computeFullStageLayout(webglCanvas: HTMLCanvasElement): RecordingLayout {
+export function computeFullStageLayout(
+  webglCanvas: HTMLCanvasElement,
+  resolution?: ExportResolutionPreset
+): RecordingLayout {
   const cw = Math.max(1, webglCanvas.width);
   const ch = Math.max(1, webglCanvas.height);
-  const outH = 1080;
-  const outW = Math.max(480, Math.min(1920, Math.round((outH * (cw / ch)) / 2) * 2));
+  const outH = resolveExportHeight(resolution);
+  const maxW = Math.round((outH * 16) / 9 / 2) * 2;
+  const minW = Math.round((outH * 4) / 9 / 2) * 2;
+  const outW = Math.max(minW, Math.min(maxW, Math.round((outH * (cw / ch)) / 2) * 2));
   return {
     crop: { sx: 0, sy: 0, sw: cw, sh: ch },
     outW,
@@ -133,7 +159,8 @@ export function computeTimelineUnionLayout(
   model: AvatarModel,
   camera: CameraTransform,
   durationSec: number,
-  renderAtTime: (timeSec: number, dt: number) => void
+  renderAtTime: (timeSec: number, dt: number) => void,
+  resolution?: ExportResolutionPreset
 ): RecordingLayout {
   const cw = Math.max(1, webglCanvas.width);
   const ch = Math.max(1, webglCanvas.height);
@@ -143,7 +170,7 @@ export function computeTimelineUnionLayout(
   sc.width = sampleW;
   sc.height = sampleH;
   const sctx = sc.getContext('2d', { willReadFrequently: true });
-  if (!sctx) return computeFullStageLayout(webglCanvas);
+  if (!sctx) return computeFullStageLayout(webglCanvas, resolution);
 
   const steps = Math.max(8, Math.min(24, Math.ceil(durationSec * 3)));
   const stepDt = durationSec / steps;
@@ -176,7 +203,7 @@ export function computeTimelineUnionLayout(
 
   if (!anyFound || uMaxX <= uMinX || uMaxY <= uMinY) {
     renderAtTime(0, 1 / 60);
-    return computeTightRecordingLayout(webglCanvas, model, camera);
+    return computeTightRecordingLayout(webglCanvas, model, camera, resolution);
   }
 
   const isFlatBottomCut = totalHits > 0 && flatBottomHits / totalHits >= 0.6;
@@ -198,8 +225,10 @@ export function computeTimelineUnionLayout(
   let sw = Math.min(cw - sx, paintW + padL + padR);
   let sh = Math.min(ch - sy, paintH + padT + padB);
 
-  const outH = 1080;
-  const outW = Math.max(480, Math.min(1920, Math.round((outH * (sw / Math.max(1, sh))) / 2) * 2));
+  const outH = resolveExportHeight(resolution);
+  const maxW = Math.round((outH * 16) / 9 / 2) * 2;
+  const minW = Math.round((outH * 4) / 9 / 2) * 2;
+  const outW = Math.max(minW, Math.min(maxW, Math.round((outH * (sw / Math.max(1, sh))) / 2) * 2));
   return { crop: { sx, sy, sw, sh }, outW, outH };
 }
 
@@ -211,7 +240,8 @@ export function computeTimelineUnionLayout(
 function computeTightRecordingLayout(
   webglCanvas: HTMLCanvasElement,
   model: AvatarModel,
-  camera: CameraTransform
+  camera: CameraTransform,
+  resolution?: ExportResolutionPreset
 ): RecordingLayout {
   const cw = Math.max(1, webglCanvas.width);
   const ch = Math.max(1, webglCanvas.height);
@@ -324,9 +354,10 @@ function computeTightRecordingLayout(
   sx = Math.max(0, Math.min(cw - sw, sx));
   sy = Math.max(0, Math.min(ch - sh, sy));
 
-  // Crisp HD portrait output (height 1080px, strictly even width/height for H.264/VP9 encoders)
-  const outH = 1080;
-  const outW = Math.max(480, Math.round((outH * (sw / Math.max(1, sh))) / 2) * 2);
+  // Crisp portrait/HD output (strictly even width/height for H.264/VP9 encoders)
+  const outH = resolveExportHeight(resolution);
+  const minW = Math.round((outH * 4) / 9 / 2) * 2;
+  const outW = Math.max(minW, Math.round((outH * (sw / Math.max(1, sh))) / 2) * 2);
 
   return {
     crop: { sx, sy, sw, sh },
@@ -508,8 +539,8 @@ export class StageVideoRecorder {
     const layout =
       options.customLayout ??
       (options.framing === 'full-stage'
-        ? computeFullStageLayout(webglCanvas)
-        : computeTightRecordingLayout(webglCanvas, model, camera));
+        ? computeFullStageLayout(webglCanvas, options.resolution)
+        : computeTightRecordingLayout(webglCanvas, model, camera, options.resolution));
     this.crop = layout.crop;
     this.width = layout.outW;
     this.height = layout.outH;
@@ -531,7 +562,7 @@ export class StageVideoRecorder {
       this.stream.addTrack(options.audioTrack);
     }
     const recorderOpts: MediaRecorderOptions = {
-      videoBitsPerSecond: options.highBitrate ? 18_000_000 : 6_000_000,
+      videoBitsPerSecond: resolveVideoBitrate(options.resolution, options.highBitrate),
     };
     if (this.mimeType) {
       recorderOpts.mimeType = this.mimeType;
@@ -687,18 +718,26 @@ export function resolveOfflineLayout(
   framing: RecordingFramingMode | undefined,
   durationSec: number,
   renderAtTime: (timeSec: number, dt: number) => void,
-  resetBeforeRender?: () => void
+  resetBeforeRender?: () => void,
+  resolution?: ExportResolutionPreset
 ): RecordingLayout {
   if (framing === 'full-stage') {
-    return computeFullStageLayout(webglCanvas);
+    return computeFullStageLayout(webglCanvas, resolution);
   }
   if (framing === 'timeline-union') {
-    const layout = computeTimelineUnionLayout(webglCanvas, model, camera, durationSec, renderAtTime);
+    const layout = computeTimelineUnionLayout(
+      webglCanvas,
+      model,
+      camera,
+      durationSec,
+      renderAtTime,
+      resolution
+    );
     resetBeforeRender?.();
     return layout;
   }
   renderAtTime(0, 1 / 60);
-  const layout = computeTightRecordingLayout(webglCanvas, model, camera);
+  const layout = computeTightRecordingLayout(webglCanvas, model, camera, resolution);
   resetBeforeRender?.();
   return layout;
 }
@@ -741,6 +780,7 @@ export async function exportPngSequenceZip(
     fps: number;
     durationSec: number;
     framing?: RecordingFramingMode;
+    resolution?: ExportResolutionPreset;
     seamlessLoop?: boolean;
     renderAtTime: (timeSec: number, dt: number) => void;
     resetBeforeRender?: () => void;
@@ -758,7 +798,8 @@ export async function exportPngSequenceZip(
     options.framing,
     options.durationSec,
     options.renderAtTime,
-    options.resetBeforeRender
+    options.resetBeforeRender,
+    options.resolution
   );
   if (options.seamlessLoop) {
     runSeamlessLoopWarmUp(options.durationSec, fps, options.renderAtTime, options.resetBeforeRender);
@@ -825,6 +866,7 @@ export async function exportPngSequenceToDirectory(
     fps: number;
     durationSec: number;
     framing?: RecordingFramingMode;
+    resolution?: ExportResolutionPreset;
     seamlessLoop?: boolean;
     folderPrefix?: string;
     renderAtTime: (timeSec: number, dt: number) => void;
@@ -871,7 +913,8 @@ export async function exportPngSequenceToDirectory(
     options.framing,
     options.durationSec,
     options.renderAtTime,
-    options.resetBeforeRender
+    options.resetBeforeRender,
+    options.resolution
   );
   if (options.seamlessLoop) {
     runSeamlessLoopWarmUp(options.durationSec, fps, options.renderAtTime, options.resetBeforeRender);

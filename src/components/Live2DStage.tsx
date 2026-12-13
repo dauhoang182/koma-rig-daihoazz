@@ -23,6 +23,7 @@ import {
   exportPngSequenceToDirectory,
   exportPngSequenceZip,
   runSeamlessLoopWarmUp,
+  type ExportResolutionPreset,
   type RecordingFramingMode,
   type RecordingLayout,
   type RecordingOptions,
@@ -49,6 +50,7 @@ export interface Live2DStageHandle {
   }) => void;
   computeTimelineUnionLayout: (opts: {
     durationSec: number;
+    resolution?: ExportResolutionPreset;
     evaluateAt: (timeSec: number) => StageTimelineEvalResult;
   }) => RecordingLayout | null;
   exportPngSequence: (opts: {
@@ -56,6 +58,7 @@ export interface Live2DStageHandle {
     fps: number;
     durationSec: number;
     framing?: RecordingFramingMode;
+    resolution?: ExportResolutionPreset;
     target?: 'zip' | 'folder';
     seamlessLoop?: boolean;
     evaluateAt: (timeSec: number) => StageTimelineEvalResult;
@@ -305,7 +308,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               visibilityOverrides: visibility,
               customPins,
             });
-          }
+          },
+          opts.resolution
         );
         return layout;
       },
@@ -351,6 +355,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               fps: opts.fps,
               durationSec: opts.durationSec,
               framing: opts.framing,
+              resolution: opts.resolution,
               seamlessLoop: opts.seamlessLoop,
               folderPrefix: modelRef.current.name,
               onProgress: opts.onProgress,
@@ -370,6 +375,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             fps: opts.fps,
             durationSec: opts.durationSec,
             framing: opts.framing,
+            resolution: opts.resolution,
             seamlessLoop: opts.seamlessLoop,
             onProgress: opts.onProgress,
             renderAtTime,

@@ -153,6 +153,7 @@ import {
 import {
   supportsDirectoryExport,
   triggerVideoDownload,
+  type ExportResolutionPreset,
   type RecordingFramingMode,
 } from './utils/stageRecorder';
 import {
@@ -297,6 +298,15 @@ export default function App() {
       // ignore
     }
     return 'full-stage';
+  });
+  const [exportResolution, setExportResolution] = useState<ExportResolutionPreset>(() => {
+    try {
+      const saved = localStorage.getItem('komarig_tl_res_v1') as ExportResolutionPreset | null;
+      if (saved === '720p' || saved === '1080p' || saved === '2k' || saved === '4k') return saved;
+    } catch {
+      // ignore
+    }
+    return '1080p';
   });
   const [isDesktopLg, setIsDesktopLg] = useState<boolean>(() =>
     typeof window === 'undefined' ? true : window.matchMedia('(min-width: 1024px)').matches
@@ -551,6 +561,15 @@ export default function App() {
     setExportFraming(mode);
     try {
       localStorage.setItem('komarig_tl_framing_v2', mode);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleChangeExportResolution = useCallback((res: ExportResolutionPreset) => {
+    setExportResolution(res);
+    try {
+      localStorage.setItem('komarig_tl_res_v1', res);
     } catch {
       // ignore
     }
@@ -837,7 +856,7 @@ export default function App() {
       if (settings.editLandmarks) {
         setSettings((s) => ({ ...s, editLandmarks: false }));
       }
-      const info = stageRef.current?.startRecording();
+      const info = stageRef.current?.startRecording({ resolution: exportResolution });
       if (!info) {
         showToast(t('toast.stageNotReady'));
         return;
@@ -852,7 +871,7 @@ export default function App() {
     } catch (err: any) {
       showToast(err?.message || t('toast.recUnsupported'));
     }
-  }, [model.name, settings.editLandmarks, showToast, t]);
+  }, [exportResolution, model.name, settings.editLandmarks, showToast, t]);
 
   // Live recording elapsed timer
   useEffect(() => {
@@ -1163,11 +1182,13 @@ export default function App() {
         const base = getTimelineBase();
         const basePins = modelRef.current.customPins;
         setPngExportProgress('0%');
+        const animMaxDim =
+          exportResolution === '4k' ? 960 : exportResolution === '2k' ? 720 : exportResolution === '720p' ? 480 : 540;
         const res = await stageRef.current?.exportAnimated({
           format: mode,
           transparent: true,
           fps: 15,
-          maxDimension: 540,
+          maxDimension: animMaxDim,
           durationSec: proj.durationSec,
           framing: exportFraming,
           seamlessLoop: seamlessLoopExport,
@@ -1210,6 +1231,7 @@ export default function App() {
           fps: 60,
           durationSec: proj.durationSec,
           framing: exportFraming,
+          resolution: exportResolution,
           target: useFolder ? 'folder' : 'zip',
           seamlessLoop: seamlessLoopExport,
           evaluateAt: (tSec) => ({
@@ -1256,6 +1278,7 @@ export default function App() {
         exportFraming === 'timeline-union'
           ? stageRef.current?.computeTimelineUnionLayout({
               durationSec: proj.durationSec,
+              resolution: exportResolution,
               evaluateAt: evalAt,
             }) ?? undefined
           : undefined;
@@ -1275,6 +1298,7 @@ export default function App() {
         fps: 60,
         highBitrate: true,
         framing: exportFraming,
+        resolution: exportResolution,
         customLayout,
       });
       if (!info) {
@@ -1294,7 +1318,7 @@ export default function App() {
       audioPlayerRef.current.stop();
       showToast(err?.message || t('toast.recStopFailed'));
     }
-  }, [exportFraming, finishTimelineRecording, getTimelineBase, handleTimelineSeek, model.name, seamlessLoopExport, settings.editLandmarks, showToast, t]);
+  }, [exportFraming, exportResolution, finishTimelineRecording, getTimelineBase, handleTimelineSeek, model.name, seamlessLoopExport, settings.editLandmarks, showToast, t]);
 
   const handleLoadAudioFile = useCallback(async (file: File) => {
     try {
@@ -3510,6 +3534,7 @@ onUpdatePartTint={handleUpdatePartTint}
                   isTimelineRecording={isTimelineRecording}
                   pngExportProgress={pngExportProgress}
                   exportFraming={exportFraming}
+                  exportResolution={exportResolution}
                   selectedClipId={selectedClipId}
                   selectedTrackId={selectedTrackId}
                   onSelectTrack={setSelectedTrackId}
@@ -3533,6 +3558,7 @@ onUpdatePartTint={handleUpdatePartTint}
                   onToggleLoop={() => setTimelineLoop((v) => !v)}
                   onRecordTimeline={handleRecordTimeline}
                   onChangeExportFraming={handleChangeExportFraming}
+                  onChangeExportResolution={handleChangeExportResolution}
                   onSelectClip={setSelectedClipId}
                   onUndo={handleTimelineUndo}
                   onRedo={handleTimelineRedo}
@@ -3839,6 +3865,7 @@ onUpdatePartTint={handleUpdatePartTint}
                 isTimelineRecording={isTimelineRecording}
                 pngExportProgress={pngExportProgress}
                 exportFraming={exportFraming}
+                exportResolution={exportResolution}
                 selectedClipId={selectedClipId}
                   selectedTrackId={selectedTrackId}
                   onSelectTrack={setSelectedTrackId}
@@ -3862,6 +3889,7 @@ onUpdatePartTint={handleUpdatePartTint}
                 onToggleLoop={() => setTimelineLoop((v) => !v)}
                 onRecordTimeline={handleRecordTimeline}
                 onChangeExportFraming={handleChangeExportFraming}
+                onChangeExportResolution={handleChangeExportResolution}
                 onSelectClip={setSelectedClipId}
                 onUndo={handleTimelineUndo}
                 onRedo={handleTimelineRedo}
