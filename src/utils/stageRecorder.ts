@@ -2,11 +2,21 @@ import JSZip from 'jszip';
 import type { AvatarModel, StageBackground } from '../types/rig';
 import type { CameraTransform } from '../engine/live2dRenderer';
 
+export type RecordingFramingMode = 'tight' | 'full-stage' | 'timeline-union';
+
+export interface RecordingLayout {
+  crop: CropRect;
+  outW: number;
+  outH: number;
+}
+
 export interface RecordingOptions {
   transparent?: boolean;
   audioTrack?: MediaStreamTrack | null;
   fps?: number;
   highBitrate?: boolean;
+  framing?: RecordingFramingMode;
+  customLayout?: RecordingLayout;
 }
 
 export interface RecordingStartInfo {
@@ -61,6 +71,139 @@ function pickSupportedMimeType(transparent = false): { mimeType: string; ext: 'm
 }
 
 /**
+ * Full-stage layout: records the entire WebGL viewport with zero cropping so
+ * camera zoom/pan and wide movements never clip the character's head or hands.
+ */
+export function computeFullStageLayout(webglCanvas: HTMLCanvasElement): RecordingLayout {
+  const cw = Math.max(1, webglCanvas.width);
+  const ch = Math.max(1, webglCanvas.height);
+  const outH = 1080;
+  const outW = Math.max(480, Math.min(1920, Math.round((outH * (cw / ch)) / 2) * 2));
+  return {
+    crop: { sx: 0, sy: 0, sw: cw, sh: ch },
+    outW,
+    outH,
+  };
+}
+
+function sampleSilhouetteBounds(
+  webglCanvas: HTMLCanvasElement,
+  sc: HTMLCanvasElement,
+  sctx: CanvasRenderingContext2D
+): { sx0: number; sy0: number; sx1: number; sy1: number; isFlatBottomCut: boolean } | null {
+  const sampleW = sc.width;
+  const sampleH = sc.height;
+  sctx.clearRect(0, 0, sampleW, sampleH);
+  sctx.drawImage(webglCanvas, 0, 0, sampleW, sampleH);
+  const data = sctx.getImageData(0, 0, sampleW, sampleH).data;
+  let sx0 = sampleW;
+  let sy0 = sampleH;
+  let sx1 = 0;
+  let sy1 = 0;
+  let count = 0;
+  for (let y = 0; y < sampleH; y++) {
+    const rowOff = y * sampleW * 4;
+    for (let x = 0; x < sampleW; x++) {
+      if (data[rowOff + x * 4 + 3] > 20) {
+        count++;
+        if (x < sx0) sx0 = x;
+        if (x > sx1) sx1 = x;
+        if (y < sy0) sy0 = y;
+        if (y > sy1) sy1 = y;
+      }
+    }
+  }
+  if (count <= 24 || sx1 <= sx0 || sy1 <= sy0) return null;
+  const checkRow = Math.max(sy0, sy1 - 1);
+  let bottomOpaque = 0;
+  const rowOff = checkRow * sampleW * 4;
+  for (let x = sx0; x <= sx1; x++) {
+    if (data[rowOff + x * 4 + 3] > 28) bottomOpaque++;
+  }
+  const isFlatBottomCut = bottomOpaque / Math.max(1, sx1 - sx0 + 1) >= 0.32;
+  return { sx0, sy0, sx1, sy1, isFlatBottomCut };
+}
+
+/**
+ * Union-of-Timeline layout: pre-scans evenly spaced timestamps across the full
+ * timeline and computes one bounding crop that encloses every pose/camera move.
+ */
+export function computeTimelineUnionLayout(
+  webglCanvas: HTMLCanvasElement,
+  model: AvatarModel,
+  camera: CameraTransform,
+  durationSec: number,
+  renderAtTime: (timeSec: number, dt: number) => void
+): RecordingLayout {
+  const cw = Math.max(1, webglCanvas.width);
+  const ch = Math.max(1, webglCanvas.height);
+  const sampleW = 160;
+  const sampleH = Math.max(64, Math.round((ch / cw) * sampleW));
+  const sc = document.createElement('canvas');
+  sc.width = sampleW;
+  sc.height = sampleH;
+  const sctx = sc.getContext('2d', { willReadFrequently: true });
+  if (!sctx) return computeFullStageLayout(webglCanvas);
+
+  const steps = Math.max(8, Math.min(24, Math.ceil(durationSec * 3)));
+  const stepDt = durationSec / steps;
+  let uMinX = sampleW;
+  let uMinY = sampleH;
+  let uMaxX = 0;
+  let uMaxY = 0;
+  let anyFound = false;
+  let flatBottomHits = 0;
+  let totalHits = 0;
+
+  for (let i = 0; i <= steps; i++) {
+    const t = Math.min(durationSec, i * stepDt);
+    renderAtTime(t, Math.min(0.05, Math.max(1 / 60, stepDt)));
+    try {
+      const b = sampleSilhouetteBounds(webglCanvas, sc, sctx);
+      if (b) {
+        anyFound = true;
+        totalHits++;
+        if (b.isFlatBottomCut) flatBottomHits++;
+        if (b.sx0 < uMinX) uMinX = b.sx0;
+        if (b.sy0 < uMinY) uMinY = b.sy0;
+        if (b.sx1 > uMaxX) uMaxX = b.sx1;
+        if (b.sy1 > uMaxY) uMaxY = b.sy1;
+      }
+    } catch {
+      // ignore sample error
+    }
+  }
+
+  if (!anyFound || uMaxX <= uMinX || uMaxY <= uMinY) {
+    renderAtTime(0, 1 / 60);
+    return computeTightRecordingLayout(webglCanvas, model, camera);
+  }
+
+  const isFlatBottomCut = totalHits > 0 && flatBottomHits / totalHits >= 0.6;
+  const minX = (uMinX / sampleW) * cw;
+  const maxX = ((uMaxX + 1) / sampleW) * cw;
+  const minY = (uMinY / sampleH) * ch;
+  const maxY = ((isFlatBottomCut ? uMaxY : uMaxY + 1) / sampleH) * ch;
+
+  const paintW = Math.max(64, maxX - minX);
+  const paintH = Math.max(64, maxY - minY);
+  const padL = paintW * 0.08;
+  const padR = paintW * 0.08;
+  const padT = paintH * 0.08;
+  const nearBottom = maxY > ch * 0.88;
+  const padB = isFlatBottomCut ? 0 : nearBottom ? paintH * 0.02 : paintH * 0.05;
+
+  let sx = Math.max(0, minX - padL);
+  let sy = Math.max(0, minY - padT);
+  let sw = Math.min(cw - sx, paintW + padL + padR);
+  let sh = Math.min(ch - sy, paintH + padT + padB);
+
+  const outH = 1080;
+  const outW = Math.max(480, Math.min(1920, Math.round((outH * (sw / Math.max(1, sh))) / 2) * 2));
+  return { crop: { sx, sy, sw, sh }, outW, outH };
+}
+
+/**
  * Scan the live WebGL canvas once (downsampled) to find the true painted character
  * silhouette so the recorded video crops tightly around the character with generous
  * headroom for hair/skirt physics and zero wasted empty sidebars.
@@ -69,7 +212,7 @@ function computeTightRecordingLayout(
   webglCanvas: HTMLCanvasElement,
   model: AvatarModel,
   camera: CameraTransform
-): { crop: CropRect; outW: number; outH: number } {
+): RecordingLayout {
   const cw = Math.max(1, webglCanvas.width);
   const ch = Math.max(1, webglCanvas.height);
   const mw = model.width || 864;
@@ -362,7 +505,11 @@ export class StageVideoRecorder {
     this.mimeType = mimeType;
     this.ext = ext;
 
-    const layout = computeTightRecordingLayout(webglCanvas, model, camera);
+    const layout =
+      options.customLayout ??
+      (options.framing === 'full-stage'
+        ? computeFullStageLayout(webglCanvas)
+        : computeTightRecordingLayout(webglCanvas, model, camera));
     this.crop = layout.crop;
     this.width = layout.outW;
     this.height = layout.outH;
@@ -514,6 +661,48 @@ export function triggerVideoDownload(blob: Blob, modelName: string, ext: 'mp4' |
   return filename;
 }
 
+interface FileSystemWritableFileStreamLike {
+  write(data: Blob): Promise<void>;
+  close(): Promise<void>;
+}
+
+interface FileSystemFileHandleLike {
+  createWritable(): Promise<FileSystemWritableFileStreamLike>;
+}
+
+interface FileSystemDirectoryHandleLike {
+  name: string;
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<FileSystemFileHandleLike>;
+  getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<FileSystemDirectoryHandleLike>;
+}
+
+export function supportsDirectoryExport(): boolean {
+  return typeof window !== 'undefined' && typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function';
+}
+
+function resolveOfflineLayout(
+  webglCanvas: HTMLCanvasElement,
+  model: AvatarModel,
+  camera: CameraTransform,
+  framing: RecordingFramingMode | undefined,
+  durationSec: number,
+  renderAtTime: (timeSec: number, dt: number) => void,
+  resetBeforeRender?: () => void
+): RecordingLayout {
+  if (framing === 'full-stage') {
+    return computeFullStageLayout(webglCanvas);
+  }
+  if (framing === 'timeline-union') {
+    const layout = computeTimelineUnionLayout(webglCanvas, model, camera, durationSec, renderAtTime);
+    resetBeforeRender?.();
+    return layout;
+  }
+  renderAtTime(0, 1 / 60);
+  const layout = computeTightRecordingLayout(webglCanvas, model, camera);
+  resetBeforeRender?.();
+  return layout;
+}
+
 /**
  * Deterministic offline 60fps PNG Sequence exporter (transparent alpha or styled backdrop).
  * Steps the timeline frame-by-frame with zero dropped frames for After Effects / Premiere.
@@ -527,7 +716,9 @@ export async function exportPngSequenceZip(
     transparent: boolean;
     fps: number;
     durationSec: number;
+    framing?: RecordingFramingMode;
     renderAtTime: (timeSec: number, dt: number) => void;
+    resetBeforeRender?: () => void;
     onProgress?: (frame: number, total: number) => void;
   }
 ): Promise<{ blob: Blob; frameCount: number; width: number; height: number }> {
@@ -535,8 +726,15 @@ export async function exportPngSequenceZip(
   const dt = 1 / fps;
   const totalFrames = Math.max(1, Math.round(options.durationSec * fps));
 
-  options.renderAtTime(0, dt);
-  const layout = computeTightRecordingLayout(webglCanvas, model, camera);
+  const layout = resolveOfflineLayout(
+    webglCanvas,
+    model,
+    camera,
+    options.framing,
+    options.durationSec,
+    options.renderAtTime,
+    options.resetBeforeRender
+  );
   const outCanvas = document.createElement('canvas');
   outCanvas.width = layout.outW;
   outCanvas.height = layout.outH;
@@ -583,4 +781,111 @@ export async function exportPngSequenceZip(
 
   const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 3 } });
   return { blob, frameCount: totalFrames, width: layout.outW, height: layout.outH };
+}
+
+/**
+ * Streaming PNG Sequence exporter directly to a local directory (Chrome/Edge File System Access API).
+ * Writes each PNG immediately to disk so long 60fps clips use near-constant RAM.
+ */
+export async function exportPngSequenceToDirectory(
+  webglCanvas: HTMLCanvasElement,
+  model: AvatarModel,
+  camera: CameraTransform,
+  background: StageBackground,
+  options: {
+    transparent: boolean;
+    fps: number;
+    durationSec: number;
+    framing?: RecordingFramingMode;
+    folderPrefix?: string;
+    renderAtTime: (timeSec: number, dt: number) => void;
+    resetBeforeRender?: () => void;
+    onProgress?: (frame: number, total: number) => void;
+  }
+): Promise<{ dirName: string; frameCount: number; width: number; height: number } | null> {
+  const picker = (
+    window as unknown as {
+      showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandleLike>;
+    }
+  ).showDirectoryPicker;
+  if (typeof picker !== 'function') {
+    throw new Error('Trình duyệt hiện tại không hỗ trợ ghi trực tiếp ra thư mục (chỉ hỗ trợ Chrome/Edge).');
+  }
+
+  let rootDir: FileSystemDirectoryHandleLike;
+  try {
+    rootDir = await picker({ mode: 'readwrite' });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return null;
+    }
+    throw err;
+  }
+
+  const safePrefix =
+    (options.folderPrefix || model.name || 'komarig')
+      .trim()
+      .replace(/[\\/:*?"<>|\s]+/g, '_')
+      .slice(0, 36) || 'komarig';
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const subName = `${safePrefix}_png_${ts}`;
+  const outDir = await rootDir.getDirectoryHandle(subName, { create: true });
+
+  const fps = Math.max(15, Math.min(60, options.fps));
+  const dt = 1 / fps;
+  const totalFrames = Math.max(1, Math.round(options.durationSec * fps));
+
+  const layout = resolveOfflineLayout(
+    webglCanvas,
+    model,
+    camera,
+    options.framing,
+    options.durationSec,
+    options.renderAtTime,
+    options.resetBeforeRender
+  );
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = layout.outW;
+  outCanvas.height = layout.outH;
+  const ctx = outCanvas.getContext('2d');
+  if (!ctx) throw new Error('Unable to initialize PNG export canvas');
+  const backdrop = options.transparent
+    ? null
+    : createStyledBackdropCanvas(layout.outW, layout.outH, background);
+
+  for (let i = 0; i < totalFrames; i++) {
+    const t = Math.min(options.durationSec, i * dt);
+    options.renderAtTime(t, dt);
+    ctx.clearRect(0, 0, layout.outW, layout.outH);
+    if (backdrop) ctx.drawImage(backdrop, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      webglCanvas,
+      layout.crop.sx,
+      layout.crop.sy,
+      layout.crop.sw,
+      layout.crop.sh,
+      0,
+      0,
+      layout.outW,
+      layout.outH
+    );
+
+    const pngBlob = await new Promise<Blob>((resolve, reject) => {
+      outCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+    });
+    const padded = String(i).padStart(4, '0');
+    const fileHandle = await outDir.getFileHandle(`frame_${padded}.png`, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(pngBlob);
+    await writable.close();
+    options.onProgress?.(i + 1, totalFrames);
+
+    if (i % 4 === 3) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  return { dirName: `${rootDir.name}/${subName}`, frameCount: totalFrames, width: layout.outW, height: layout.outH };
 }

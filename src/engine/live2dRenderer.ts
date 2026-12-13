@@ -771,11 +771,27 @@ export class Live2DWebGLRenderer {
     const noseY = p.noseY ?? 0;
     const activePins =
       customPins && customPins.length > 0
-        ? customPins.filter(
-            (pin) =>
-              (Math.abs(pin.dx) > 0.0005 || Math.abs(pin.dy) > 0.0005 || Math.abs(pin.rotDeg) > 0.05) &&
-              (pin.partIds.length === 0 || pin.partIds.includes(part.id))
-          )
+        ? customPins
+            .filter(
+              (pin) =>
+                (Math.abs(pin.dx) > 0.0005 || Math.abs(pin.dy) > 0.0005 || Math.abs(pin.rotDeg) > 0.05) &&
+                (pin.partIds.length === 0 || pin.partIds.includes(part.id))
+            )
+            .map((pin) => {
+              const r = Math.max(0.03, pin.radius);
+              // Clamp isotropic displacement to 0.85 * r (safely below Gaussian RBF fold limit r * sqrt(e) ≈ 1.65 * r)
+              const maxDisp = r * 0.85;
+              const isoMag = Math.hypot(pin.dx * aspect, pin.dy);
+              const scale = isoMag > maxDisp ? maxDisp / isoMag : 1;
+              return {
+                x: pin.x,
+                y: pin.y,
+                invR2: 1 / (r * r),
+                dx: pin.dx * scale,
+                dy: pin.dy * scale,
+                rotDeg: pin.rotDeg,
+              };
+            })
         : [];
 
     const headBlend = part.followHead;
@@ -1100,14 +1116,13 @@ export class Live2DWebGLRenderer {
         }
       }
 
-      // 5.5) Generalized Custom Rig Pins (Gaussian RBF falloff deformers)
+      // 5.5) Generalized Custom Rig Pins (Gaussian RBF falloff deformers, fold-safe clamped)
       if (activePins.length > 0) {
         for (let pi = 0; pi < activePins.length; pi++) {
           const pin = activePins[pi];
-          const r = Math.max(0.03, pin.radius);
           const pdx = (ux - pin.x) * aspect;
           const pdy = uy - pin.y;
-          const d2 = (pdx * pdx + pdy * pdy) / (r * r);
+          const d2 = (pdx * pdx + pdy * pdy) * pin.invR2;
           if (d2 < 9.0) {
             const w = Math.exp(-0.5 * d2);
             if (Math.abs(pin.rotDeg) > 0.05) {

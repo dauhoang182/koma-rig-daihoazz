@@ -94,7 +94,11 @@ import {
   exportHistoryBackupZip,
   importRigFromFile,
 } from './utils/rigArchive';
-import { triggerVideoDownload } from './utils/stageRecorder';
+import {
+  supportsDirectoryExport,
+  triggerVideoDownload,
+  type RecordingFramingMode,
+} from './utils/stageRecorder';
 import {
   buildHeadRoiCrop,
   buildRegistrationRetryInstruction,
@@ -218,6 +222,7 @@ export default function App() {
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [isTimelineRecording, setIsTimelineRecording] = useState<boolean>(false);
   const [pngExportProgress, setPngExportProgress] = useState<string | null>(null);
+  const [exportFraming, setExportFraming] = useState<RecordingFramingMode>('full-stage');
   const [snapSec, setSnapSec] = useState<number>(0.05);
   const [autoCreateClip, setAutoCreateClip] = useState<boolean>(true);
   const [audioTrack, setAudioTrack] = useState<LoadedAudioTrack | null>(null);
@@ -278,6 +283,8 @@ export default function App() {
   timelineProjectRef.current = timelineProject;
   const timelineLoopRef = useRef<boolean>(timelineLoop);
   timelineLoopRef.current = timelineLoop;
+  const timelinePlayingRef = useRef<boolean>(timelinePlaying);
+  timelinePlayingRef.current = timelinePlaying;
   const isTimelineRecordingRef = useRef<boolean>(false);
   isTimelineRecordingRef.current = isTimelineRecording;
   const paramsRef = useRef<RigParams>(params);
@@ -896,7 +903,8 @@ export default function App() {
       const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
       const proj = timelineProjectRef.current;
-      let nextT = timelineTimeRef.current + dt;
+      const audioClockSec = audioTrackRef.current ? audioPlayerRef.current.getPlaybackTimeSec() : null;
+      let nextT = audioClockSec !== null ? audioClockSec : timelineTimeRef.current + dt;
 
       if (nextT >= proj.durationSec) {
         if (isTimelineRecordingRef.current) {
@@ -952,6 +960,9 @@ export default function App() {
     if (playheadBarRef.current) {
       playheadBarRef.current.style.left = `${(clamped / Math.max(0.1, timelineProjectRef.current.durationSec)) * 100}%`;
     }
+    if (timelinePlayingRef.current && !isTimelineRecordingRef.current && audioTrackRef.current) {
+      audioPlayerRef.current.start(audioTrackRef.current.buffer, clamped, false);
+    }
   }, [getTimelineBase]);
 
   const handleRecordTimeline = useCallback(async (mode: TimelineExportMode = 'video') => {
@@ -960,16 +971,19 @@ export default function App() {
       return;
     }
 
-    if (mode === 'png-seq') {
+    if (mode === 'png-seq' || mode === 'png-folder') {
       try {
         setTimelinePlaying(false);
         const proj = timelineProjectRef.current;
         const base = getTimelineBase();
+        const useFolder = mode === 'png-folder' && supportsDirectoryExport();
         setPngExportProgress('0%');
         const res = await stageRef.current?.exportPngSequence({
           transparent: true,
           fps: 60,
           durationSec: proj.durationSec,
+          framing: exportFraming,
+          target: useFolder ? 'folder' : 'zip',
           evaluateAt: (tSec) => ({
             params: evaluateTimeline(proj, tSec, base),
             visibility: evaluateTimelineVisibility(proj, tSec),
@@ -978,13 +992,17 @@ export default function App() {
         });
         setPngExportProgress(null);
         if (res) {
-          const url = URL.createObjectURL(res.blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `${model.name}_png_seq_${res.frameCount}f.zip`;
-          a.click();
-          URL.revokeObjectURL(url);
-          showToast(`Đã xuất ${res.frameCount} frame PNG trong suốt (${res.width}×${res.height})`);
+          if (res.dirName) {
+            showToast(`Đã ghi ${res.frameCount} frame PNG vào ${res.dirName} (${res.width}×${res.height})`);
+          } else if (res.blob) {
+            const url = URL.createObjectURL(res.blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${model.name}_png_seq_${res.frameCount}f.zip`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast(`Đã xuất ${res.frameCount} frame PNG trong suốt (${res.width}×${res.height})`);
+          }
         }
       } catch (err: any) {
         setPngExportProgress(null);
@@ -997,6 +1015,18 @@ export default function App() {
       if (settings.editLandmarks) {
         setSettings((s) => ({ ...s, editLandmarks: false }));
       }
+      const proj = timelineProjectRef.current;
+      const base = getTimelineBase();
+      const customLayout =
+        exportFraming === 'timeline-union'
+          ? stageRef.current?.computeTimelineUnionLayout({
+              durationSec: proj.durationSec,
+              evaluateAt: (tSec) => ({
+                params: evaluateTimeline(proj, tSec, base),
+                visibility: evaluateTimelineVisibility(proj, tSec),
+              }),
+            }) ?? undefined
+          : undefined;
       handleTimelineSeek(0);
       const capturedAudio = audioTrackRef.current
         ? audioPlayerRef.current.start(audioTrackRef.current.buffer, 0, true)
@@ -1006,6 +1036,8 @@ export default function App() {
         audioTrack: capturedAudio,
         fps: 60,
         highBitrate: true,
+        framing: exportFraming,
+        customLayout,
       });
       if (!info) {
         audioPlayerRef.current.stop();
@@ -1024,7 +1056,7 @@ export default function App() {
       audioPlayerRef.current.stop();
       showToast(err?.message || t('toast.recStopFailed'));
     }
-  }, [finishTimelineRecording, getTimelineBase, handleTimelineSeek, model.name, settings.editLandmarks, showToast, t]);
+  }, [exportFraming, finishTimelineRecording, getTimelineBase, handleTimelineSeek, model.name, settings.editLandmarks, showToast, t]);
 
   const handleLoadAudioFile = useCallback(async (file: File) => {
     try {
@@ -2333,6 +2365,7 @@ export default function App() {
                   isLooping={timelineLoop}
                   isTimelineRecording={isTimelineRecording}
                   pngExportProgress={pngExportProgress}
+                  exportFraming={exportFraming}
                   selectedClipId={selectedClipId}
                   currentParams={sidebarParams}
                   snapSec={snapSec}
@@ -2347,6 +2380,7 @@ export default function App() {
                   onTogglePlay={() => setTimelinePlaying((v) => !v)}
                   onToggleLoop={() => setTimelineLoop((v) => !v)}
                   onRecordTimeline={handleRecordTimeline}
+                  onChangeExportFraming={setExportFraming}
                   onSelectClip={setSelectedClipId}
                   onUndo={handleTimelineUndo}
                   onRedo={handleTimelineRedo}
@@ -2641,6 +2675,7 @@ export default function App() {
                 isLooping={timelineLoop}
                 isTimelineRecording={isTimelineRecording}
                 pngExportProgress={pngExportProgress}
+                exportFraming={exportFraming}
                 selectedClipId={selectedClipId}
                 currentParams={sidebarParams}
                 snapSec={snapSec}
@@ -2655,6 +2690,7 @@ export default function App() {
                 onTogglePlay={() => setTimelinePlaying((v) => !v)}
                 onToggleLoop={() => setTimelineLoop((v) => !v)}
                 onRecordTimeline={handleRecordTimeline}
+                onChangeExportFraming={setExportFraming}
                 onSelectClip={setSelectedClipId}
                 onUndo={handleTimelineUndo}
                 onRedo={handleTimelineRedo}
