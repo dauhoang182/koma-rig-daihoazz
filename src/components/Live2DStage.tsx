@@ -140,6 +140,7 @@ interface Live2DStageProps {
   highlightedPartId: string | null;
   resetCameraTrigger: number;
   onFpsUpdate: (fps: number) => void;
+  fpsDisplay?: number;
   onEffectiveParamsSample?: (params: RigParams) => void;
   onLandmarksChange: (next: AvatarLandmarks) => void;
   onMotionComplete: () => void;
@@ -208,6 +209,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     highlightedPartId,
     resetCameraTrigger,
     onFpsUpdate,
+    fpsDisplay,
     onEffectiveParamsSample,
     onLandmarksChange,
     onMotionComplete,
@@ -334,7 +336,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             highlightedPartId: null,
             ultraMesh: settingsRef.current.ultraMesh,
             visibilityOverrides: timelineVisRefRef.current?.current ?? null,
-            customPins: timelineActiveRef.current ? timelinePinsRefRef.current?.current : undefined,
+            customPins: timelineActiveRef.current
+              ? timelinePinsRefRef.current?.current
+              : modelRef.current.customPins,
           }
         );
         const rec = new StageVideoRecorder(
@@ -1250,7 +1254,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         ultraMesh: s.ultraMesh,
         visibilityOverrides: isTl ? timelineVisRefRef.current?.current ?? null : null,
         zOverrides: isTl ? timelineZOverridesRefRef.current?.current ?? null : null,
-        customPins: isTl ? timelinePinsRefRef.current?.current : undefined,
+        customPins: isTl ? timelinePinsRefRef.current?.current : modelRef.current.customPins,
         postFx,
         timeSec: drawTimeSec,
         smearVec: smearVecPool,
@@ -1546,7 +1550,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               isDarkStage ? 'text-white/50' : 'text-[var(--kr-muted)]'
             }`}
           >
-            ARTBOARD · {model.width}×{model.height} · ZOOM {Math.round(camera.zoom * 100)}%
+            ARTBOARD · {model.width}×{model.height} · ZOOM {Math.round(camera.zoom * 100)}%{fpsDisplay ? ` · ${fpsDisplay} FPS` : ''}
           </div>
         </div>
       )}
@@ -1666,51 +1670,108 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           onPointerUp={() => setDraggingCustomPin(null)}
           onPointerCancel={() => setDraggingCustomPin(null)}
         >
-          {(model.customPins || []).map((pin) => {
-            const pos = normToStagePercent(pin.x + pin.dx, pin.y + pin.dy);
-            const isSel = selectedPinId === pin.id;
-            return (
-              <div
-                key={pin.id}
-                style={{ left: pos.left, top: pos.top }}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  try {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                  } catch {
-                    // ignore synthetic pointer events
-                  }
-                  onSelectRigPin?.(pin.id);
-                  const moveAnchor = e.altKey;
-                  setDraggingCustomPin({
-                    id: pin.id,
-                    moveAnchor,
-                    startX: e.clientX,
-                    startY: e.clientY,
-                    origValX: moveAnchor ? pin.x : pin.dx,
-                    origValY: moveAnchor ? pin.y : pin.dy,
-                  });
-                }}
-                onPointerUp={(e) => {
-                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                  }
-                  setDraggingCustomPin(null);
-                }}
-                onPointerCancel={() => setDraggingCustomPin(null)}
-                className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 p-1.5 group cursor-move touch-none"
-              >
-                <div
-                  className={`w-3.5 h-3.5 rounded-full border-2 border-white shadow-md transition-transform ${
-                    isSel ? 'bg-[#E85D2A] scale-125 ring-2 ring-[#E85D2A]/40' : 'bg-[#254EDB] group-hover:scale-115'
-                  }`}
-                />
-                <span className="absolute left-1/2 top-6 -translate-x-1/2 whitespace-nowrap rounded bg-[#1a1917]/85 px-1.5 py-0.5 text-[9.5px] font-medium text-white shadow pointer-events-none">
-                  {pin.name}
-                </span>
-              </div>
-            );
-          })}
+          {/* Clear status banner when placing a new pin */}
+          {placingRigPin && (
+            <div className="pointer-events-none absolute top-3 sm:top-5 left-1/2 -translate-x-1/2 max-w-[92%] rounded-full border border-[#E85D2A]/50 bg-[#1A1917]/92 px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-lg backdrop-blur-md text-center">
+              Click trực tiếp lên bộ phận cần gắn Pin · <span className="text-[#FDBA74]">Esc để hủy</span>
+            </div>
+          )}
+
+          {/* Origin-to-pull tether lines & influence radius ring for selected pin */}
+          {(() => {
+            const rect = containerRef.current?.getBoundingClientRect();
+            const mw = model.width || 864;
+            const mh = model.height || 1152;
+            const scale = rect ? Math.min(rect.width / mw, rect.height / mh) * 0.92 * camera.zoom : 0;
+            const artMinPx = Math.min(mw, mh) * scale;
+            return (model.customPins || []).map((pin) => {
+              const originPos = normToStagePercent(pin.x, pin.y);
+              const pos = normToStagePercent(pin.x + pin.dx, pin.y + pin.dy);
+              const isSel = selectedPinId === pin.id;
+              const pulled = Math.hypot(pin.dx, pin.dy) > 0.002;
+              const radiusPx = isSel && artMinPx > 0 ? Math.max(16, pin.radius * artMinPx * 2) : 0;
+              return (
+                <React.Fragment key={pin.id}>
+                  {/* Dashed radius guide circle for the currently selected pin */}
+                  {isSel && radiusPx > 0 && (
+                    <div
+                      style={{
+                        left: pos.left,
+                        top: pos.top,
+                        width: `${radiusPx}px`,
+                        height: `${radiusPx}px`,
+                      }}
+                      className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed border-[#E85D2A]/75 bg-[#E85D2A]/[0.06]"
+                    />
+                  )}
+                  {/* Origin dot & dashed tether line when pulled */}
+                  {pulled && (
+                    <>
+                      <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible">
+                        <line
+                          x1={originPos.left}
+                          y1={originPos.top}
+                          x2={pos.left}
+                          y2={pos.top}
+                          stroke={isSel ? '#E85D2A' : '#254EDB'}
+                          strokeWidth="1.5"
+                          strokeDasharray="3 3"
+                          strokeOpacity="0.85"
+                        />
+                      </svg>
+                      <div
+                        style={{ left: originPos.left, top: originPos.top }}
+                        className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-white/90 bg-[#1A1917]/60"
+                      />
+                    </>
+                  )}
+                  <div
+                    style={{ left: pos.left, top: pos.top }}
+                    title={`${pin.name} · Kéo để uốn · Alt+Kéo đổi tâm · Double-click về gốc`}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onUpdateRigPin?.(pin.id, { dx: 0, dy: 0, rotDeg: 0 });
+                    }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {
+                        // ignore synthetic pointer events
+                      }
+                      onSelectRigPin?.(pin.id);
+                      const moveAnchor = e.altKey;
+                      setDraggingCustomPin({
+                        id: pin.id,
+                        moveAnchor,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        origValX: moveAnchor ? pin.x : pin.dx,
+                        origValY: moveAnchor ? pin.y : pin.dy,
+                      });
+                    }}
+                    onPointerUp={(e) => {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                      setDraggingCustomPin(null);
+                    }}
+                    onPointerCancel={() => setDraggingCustomPin(null)}
+                    className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 p-1.5 group cursor-move touch-none"
+                  >
+                    <div
+                      className={`w-3.5 h-3.5 rounded-full border-2 border-white shadow-md transition-transform ${
+                        isSel ? 'bg-[#E85D2A] scale-125 ring-2 ring-[#E85D2A]/40' : 'bg-[#254EDB] group-hover:scale-115'
+                      }`}
+                    />
+                    <span className="absolute left-1/2 top-6 -translate-x-1/2 whitespace-nowrap rounded bg-[#1a1917]/85 px-1.5 py-0.5 text-[9.5px] font-medium text-white shadow pointer-events-none">
+                      {pin.name}
+                    </span>
+                  </div>
+                </React.Fragment>
+              );
+            });
+          })()}
         </div>
       )}
 

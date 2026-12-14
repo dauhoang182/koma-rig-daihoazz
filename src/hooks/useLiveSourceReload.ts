@@ -375,6 +375,324 @@ export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
     [modelRef, schedulePersistModelEdit, setModel, showToast]
   );
 
+  const handleApplyPaintedCanvas = useCallback(
+    async (partId: string, canvas: HTMLCanvasElement, silent = false) => {
+      const curr = modelRef.current;
+      const targetPart = curr.parts.find((p) => p.id === partId);
+      if (!targetPart) return;
+      try {
+        const { bounds, hasPixels } = measureCanvasAlphaBounds(canvas);
+        if (!hasPixels) {
+          if (!silent) showToast('Lớp đang hoàn toàn trong suốt, không thể áp dụng.');
+          return;
+        }
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+        });
+        const nextUrl = URL.createObjectURL(blob);
+        const oldUrl = targetPart.imageUrl;
+
+        setModel((m) => {
+          const next: AvatarModel = {
+            ...m,
+            parts: m.parts.map((p) =>
+              p.id === partId ? { ...p, imageUrl: nextUrl, bounds } : p
+            ),
+          };
+          schedulePersistModelEdit(next);
+          return next;
+        });
+
+        if (oldUrl.startsWith('blob:')) {
+          window.setTimeout(() => {
+            try {
+              URL.revokeObjectURL(oldUrl);
+            } catch {
+              // ignore
+            }
+          }, 2000);
+        }
+        if (!silent) {
+          showToast(`Đã áp dụng nét vẽ vào lớp "${targetPart.name}"`);
+        }
+      } catch (err: any) {
+        if (!silent) showToast(err?.message || 'Không thể áp dụng nét vẽ.');
+      }
+    },
+    [modelRef, schedulePersistModelEdit, setModel, showToast]
+  );
+
+  const handleSavePaintedPartToDisk = useCallback(
+    async (partId: string, canvas: HTMLCanvasElement) => {
+      const curr = modelRef.current;
+      const targetPart = curr.parts.find((p) => p.id === partId);
+      if (!targetPart) return;
+      try {
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+        });
+        // Always apply to active rig first so stage & disk stay 100% synced
+        await handleApplyPaintedCanvas(partId, canvas, true);
+
+        const watcher = liveWatcherRef.current;
+        if (watcher && liveLinkStatus?.kind === 'png-folder') {
+          const written = await watcher.writePartPngToDisk(targetPart, blob);
+          if (written) {
+            showToast(`Đã ghi đè trực tiếp file "${written}" & cập nhật Rig`);
+            return;
+          }
+        }
+
+        const safeName = `${(targetPart.name || targetPart.id).replace(/[^a-zA-Z0-9_-]+/g, '_')}.png`;
+        const winAny = window as unknown as {
+          showSaveFilePicker?: (opts: any) => Promise<any>;
+        };
+        if (typeof winAny.showSaveFilePicker === 'function') {
+          try {
+            const fh = await winAny.showSaveFilePicker({
+              suggestedName: safeName,
+              types: [{ description: 'PNG Image', accept: { 'image/png': ['.png'] } }],
+            });
+            const writable = await fh.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            showToast(`Đã lưu file "${safeName}" & cập nhật Rig`);
+            return;
+          } catch (pickerErr: any) {
+            if (pickerErr?.name === 'AbortError') return;
+          }
+        }
+
+        const dlUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = dlUrl;
+        a.download = safeName;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(dlUrl), 2000);
+        showToast(`Đã tải xuống "${safeName}" & cập nhật Rig`);
+      } catch (err: any) {
+        showToast(err?.message || 'Không thể ghi file PNG.');
+      }
+    },
+    [handleApplyPaintedCanvas, liveLinkStatus?.kind, modelRef, showToast]
+  );
+
+  const handleExpandModelCanvas = useCallback(
+    async (padPx = 128) => {
+      const curr = modelRef.current;
+      const oldW = Math.max(64, curr.width || 864);
+      const oldH = Math.max(64, curr.height || 1152);
+      const safePad = Math.max(32, Math.min(256, Math.round(padPx)));
+      if (oldW + safePad * 2 > 2600 || oldH + safePad * 2 > 2600) {
+        showToast('Khung ảnh đã đạt kích thước tối đa (2600px).');
+        return;
+      }
+      const newW = oldW + safePad * 2;
+      const newH = oldH + safePad * 2;
+      const mapX = (nx: number) => (nx * oldW + safePad) / newW;
+      const mapY = (ny: number) => (ny * oldH + safePad) / newH;
+      const sx = oldW / newW;
+      const sy = oldH / newH;
+
+      try {
+        const loadImg = (url: string) =>
+          new Promise<HTMLImageElement>((resolve, reject) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error('Không thể nạp ảnh lớp.'));
+            img.src = url;
+          });
+
+        const oldBlobUrls: string[] = [];
+        const nextParts = await Promise.all(
+          curr.parts.map(async (part) => {
+            const img = await loadImg(part.imageUrl);
+            const canvas = document.createElement('canvas');
+            canvas.width = newW;
+            canvas.height = newH;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('Canvas 2D không khả dụng.');
+            ctx.drawImage(img, safePad, safePad, oldW, oldH);
+            const { bounds } = measureCanvasAlphaBounds(canvas);
+            const blob = await new Promise<Blob>((resolve, reject) => {
+              canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+            });
+            const nextUrl = URL.createObjectURL(blob);
+            if (part.imageUrl.startsWith('blob:')) oldBlobUrls.push(part.imageUrl);
+            return {
+              ...part,
+              imageUrl: nextUrl,
+              bounds,
+              pivot: { x: mapX(part.pivot.x), y: mapY(part.pivot.y) },
+            };
+          })
+        );
+
+        const lm = curr.landmarks;
+        const nextLandmarks = {
+          ...lm,
+          headPivot: { x: mapX(lm.headPivot.x), y: mapY(lm.headPivot.y) },
+          headCenter: { x: mapX(lm.headCenter.x), y: mapY(lm.headCenter.y) },
+          faceRadius: { rx: lm.faceRadius.rx * sx, ry: lm.faceRadius.ry * sy },
+          leftEye: {
+            x: mapX(lm.leftEye.x),
+            y: mapY(lm.leftEye.y),
+            w: lm.leftEye.w * sx,
+            h: lm.leftEye.h * sy,
+          },
+          rightEye: {
+            x: mapX(lm.rightEye.x),
+            y: mapY(lm.rightEye.y),
+            w: lm.rightEye.w * sx,
+            h: lm.rightEye.h * sy,
+          },
+          mouth: {
+            x: mapX(lm.mouth.x),
+            y: mapY(lm.mouth.y),
+            w: lm.mouth.w * sx,
+            h: lm.mouth.h * sy,
+          },
+          leftBrow: {
+            x: mapX(lm.leftBrow.x),
+            y: mapY(lm.leftBrow.y),
+            w: lm.leftBrow.w * sx,
+          },
+          rightBrow: {
+            x: mapX(lm.rightBrow.x),
+            y: mapY(lm.rightBrow.y),
+            w: lm.rightBrow.w * sx,
+          },
+          leftCheek: { x: mapX(lm.leftCheek.x), y: mapY(lm.leftCheek.y) },
+          rightCheek: { x: mapX(lm.rightCheek.x), y: mapY(lm.rightCheek.y) },
+          bustCenter: {
+            x: mapX(lm.bustCenter.x),
+            y: mapY(lm.bustCenter.y),
+            w: lm.bustCenter.w * sx,
+            h: lm.bustCenter.h * sy,
+          },
+        };
+
+        const nextPins = curr.customPins?.map((pin) => ({
+          ...pin,
+          x: mapX(pin.x),
+          y: mapY(pin.y),
+          dx: pin.dx * sx,
+          dy: pin.dy * sy,
+          radius: pin.radius * Math.min(sx, sy),
+        }));
+
+        const nextModel: AvatarModel = {
+          ...curr,
+          width: newW,
+          height: newH,
+          parts: nextParts,
+          landmarks: nextLandmarks,
+          customPins: nextPins,
+        };
+        setModel(nextModel);
+        schedulePersistModelEdit(nextModel);
+
+        if (oldBlobUrls.length > 0) {
+          window.setTimeout(() => {
+            for (const u of oldBlobUrls) {
+              try {
+                URL.revokeObjectURL(u);
+              } catch {
+                // ignore
+              }
+            }
+          }, 2500);
+        }
+        showToast(`Đã mở rộng biên +${safePad}px mỗi cạnh (${newW}×${newH}) — giữ nguyên toàn bộ khớp Rig!`);
+      } catch (err: any) {
+        showToast(err?.message || 'Không thể mở rộng biên ảnh.');
+      }
+    },
+    [modelRef, schedulePersistModelEdit, setModel, showToast]
+  );
+
+  const handleAddNewPartImage = useCallback(
+    async (file: File): Promise<string | null> => {
+      const curr = modelRef.current;
+      const targetW = Math.max(64, curr.width || 864);
+      const targetH = Math.max(64, curr.height || 1152);
+      try {
+        const tempUrl = URL.createObjectURL(file);
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Không thể đọc file ảnh PNG.'));
+          el.src = tempUrl;
+        });
+        URL.revokeObjectURL(tempUrl);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D không khả dụng.');
+
+        const scale = Math.min(
+          1,
+          (targetW * 0.85) / Math.max(1, img.naturalWidth),
+          (targetH * 0.85) / Math.max(1, img.naturalHeight)
+        );
+        const dw = img.naturalWidth * scale;
+        const dh = img.naturalHeight * scale;
+        ctx.drawImage(img, (targetW - dw) * 0.5, (targetH - dh) * 0.5, dw, dh);
+
+        const { bounds, hasPixels } = measureCanvasAlphaBounds(canvas);
+        if (!hasPixels) {
+          showToast('File ảnh hoàn toàn trong suốt.');
+          return null;
+        }
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+        });
+        const nextUrl = URL.createObjectURL(blob);
+        const maxZ = curr.parts.reduce((acc, p) => Math.max(acc, p.zIndex), 10);
+        const cleanName = file.name.replace(/\.(png|webp|jpe?g)$/i, '').trim() || 'New Part';
+        const newId = `part_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const newPart = {
+          id: newId,
+          name: cleanName,
+          role: 'accessory' as const,
+          imageUrl: nextUrl,
+          zIndex: maxZ + 2,
+          depth: 0.25,
+          pivot: {
+            x: bounds.x + bounds.w * 0.5,
+            y: bounds.y + bounds.h * 0.5,
+          },
+          bounds,
+          followHead: 0.75,
+          physicsWeight: 0.25,
+          meshCols: 18,
+          meshRows: 22,
+          visible: true,
+          opacity: 1,
+          source: 'png-folder' as const,
+        };
+
+        setModel((m) => {
+          const next: AvatarModel = {
+            ...m,
+            parts: [...m.parts, newPart],
+          };
+          schedulePersistModelEdit(next);
+          return next;
+        });
+        showToast(`Đã nhập lớp mới "${cleanName}" — dùng công cụ Di chuyển (V) để căn chỉnh vị trí!`);
+        return newId;
+      } catch (err: any) {
+        showToast(err?.message || 'Không thể nhập lớp PNG mới.');
+        return null;
+      }
+    },
+    [modelRef, schedulePersistModelEdit, setModel, showToast]
+  );
+
   return {
     liveLinkStatus,
     liveWatcherRef,
@@ -387,5 +705,9 @@ export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
     handleImportFolderLive,
     handleImportFolderFiles,
     handleReplacePartImage,
+    handleApplyPaintedCanvas,
+    handleSavePaintedPartToDisk,
+    handleExpandModelCanvas,
+    handleAddNewPartImage,
   };
 }

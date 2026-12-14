@@ -673,7 +673,15 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
   useEffect(() => {
     let rafPending = 0;
+    let edgePanRaf = 0;
     let latestEvent: PointerEvent | null = null;
+
+    const getLiveTracksRect = (d: { rectLeft: number; rectWidth: number }) => {
+      const el = tracksAreaRef.current;
+      if (!el) return { left: d.rectLeft, width: d.rectWidth };
+      const r = el.getBoundingClientRect();
+      return { left: r.left, width: Math.max(1, r.width) };
+    };
 
     const flushMove = () => {
       rafPending = 0;
@@ -681,8 +689,45 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       const d = dragRef.current;
       if (!e || !d) return;
 
+      const scroller = timelineScrollRef?.current;
+      if (
+        scroller &&
+        scroller.scrollWidth > scroller.clientWidth + 2 &&
+        (d.mode === 'scrub' || d.mode === 'move' || d.mode === 'resize-l' || d.mode === 'resize-r' || d.mode === 'audio-move')
+      ) {
+        const sRect = scroller.getBoundingClientRect();
+        const edgeZone = 48;
+        let panDelta = 0;
+        if (e.clientX > sRect.right - edgeZone) {
+          const over = e.clientX - (sRect.right - edgeZone);
+          panDelta = Math.min(28, 3 + (over / edgeZone) * 16);
+        } else if (e.clientX < sRect.left + edgeZone) {
+          const over = (sRect.left + edgeZone) - e.clientX;
+          panDelta = -Math.min(28, 3 + (over / edgeZone) * 16);
+        }
+        if (panDelta !== 0) {
+          const prevScroll = scroller.scrollLeft;
+          const nextScroll = Math.max(
+            0,
+            Math.min(scroller.scrollWidth - scroller.clientWidth, prevScroll + panDelta)
+          );
+          if (nextScroll !== prevScroll) {
+            scroller.scrollLeft = nextScroll;
+            const maxS = Math.max(1, scroller.scrollWidth - scroller.clientWidth);
+            setScrollRatio(nextScroll / maxS);
+            if (!edgePanRaf) {
+              edgePanRaf = requestAnimationFrame(() => {
+                edgePanRaf = 0;
+                if (dragRef.current && latestEvent) flushMove();
+              });
+            }
+          }
+        }
+      }
+
       if (d.mode === 'scrub') {
-        const rawSec = pxToSec(e.clientX, d.rectLeft, d.rectWidth);
+        const liveRect = getLiveTracksRect(d);
+        const rawSec = pxToSec(e.clientX, liveRect.left, liveRect.width);
         const snapRes = magneticSnap(rawSec, undefined, e.shiftKey);
         onSeek(snapRes.snapped);
         setSnapGuideSec(snapRes.guide);
@@ -691,7 +736,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
       if (d.mode === 'audio-move') {
         const proj = projectRef.current;
-        const deltaSec = ((e.clientX - d.originX) / Math.max(1, d.rectWidth)) * proj.durationSec;
+        const liveRect = getLiveTracksRect(d);
+        const deltaSec = ((e.clientX - d.originX + (d.rectLeft - liveRect.left)) / Math.max(1, liveRect.width)) * proj.durationSec;
         const rawStart = Math.max(0, d.origStart + deltaSec);
         const snapRes = magneticSnap(rawStart, '__audio__', e.shiftKey);
         const nextStart = Math.max(0, Number(snapRes.snapped.toFixed(2)));
@@ -744,7 +790,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       }
 
       const proj = projectRef.current;
-      const deltaPx = e.clientX - d.originX;
+      const liveRect = getLiveTracksRect(d);
+      const deltaPx = e.clientX - d.originX + (d.rectLeft - liveRect.left);
       const deltaYPx = Math.abs(e.clientY - (d.originY ?? e.clientY));
       if (!d.pushedUndo && Math.abs(deltaPx) < 2 && !(d.mode === 'move' && deltaYPx >= 4)) {
         return;
@@ -753,7 +800,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         d.pushedUndo = true;
         onPushUndoSnapshot?.();
       }
-      const deltaSec = (deltaPx / Math.max(1, d.rectWidth)) * proj.durationSec;
+      const deltaSec = (deltaPx / Math.max(1, liveRect.width)) * proj.durationSec;
       const minLen = 0.08;
 
       // Batch move for multi-selected clips
@@ -952,8 +999,9 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       if (rafPending) cancelAnimationFrame(rafPending);
+      if (edgePanRaf) cancelAnimationFrame(edgePanRaf);
     };
-  }, [magneticSnap, onChangeProject, onSeek, onSelectClip, pxToSec, snapSec]);
+  }, [magneticSnap, onChangeProject, onSeek, onSelectClip, pxToSec, snapSec, timelineScrollRef]);
 
   // NLE Horizontal Navigation:
   // - Ctrl/Alt + Wheel: cursor-anchored smooth zoom (1x..12x)
@@ -3906,13 +3954,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
               />
             )}
 
-            {/* 60fps DOM Playhead */}
+            {/* 60fps DOM Playhead (strictly clamped within [0..100%] of Timeline tracks; cap is directly grabbable) */}
             <div
               ref={playheadBarRef}
-              className="pointer-events-none absolute top-0 bottom-0 left-0 w-[2px] bg-[#DC2626] z-20"
-              style={{ left: `${(currentTime / project.durationSec) * 100}%` }}
+              className="pointer-events-none absolute top-0 bottom-0 left-0 w-[2px] -ml-[1px] bg-[#DC2626] z-20"
+              style={{
+                left: `${Math.max(0, Math.min(100, (currentTime / Math.max(0.1, project.durationSec)) * 100))}%`,
+              }}
             >
-              <div className="w-2.5 h-2.5 -ml-[4px] -mt-0.5 rounded-b-sm bg-[#DC2626]" />
+              <div
+                onPointerDown={startScrub}
+                title="Kéo để tua Playhead (kéo sát mép trái/phải để tự trượt Timeline)"
+                className="pointer-events-auto cursor-ew-resize w-3 h-3.5 -ml-[5px] -mt-0.5 rounded-b-sm bg-[#DC2626] shadow-xs"
+              />
             </div>
           </div>
         </div>

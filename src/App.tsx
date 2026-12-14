@@ -41,6 +41,7 @@ import {
   Moon,
   HelpCircle,
   Rocket,
+  Paintbrush,
 } from 'lucide-react';
 import {
   DEFAULT_POST_FX,
@@ -89,6 +90,7 @@ import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { AudioTrimModal, type AudioTrimConfirmPayload } from './components/AudioTrimModal';
 import { HelpShortcutsModal } from './components/HelpShortcutsModal';
+import { PaintWorkspace } from './components/PaintWorkspace';
 import { AnimeLabPanel } from './components/AnimeLabPanel';
 import { DeepInspectorPanel, type AudioTrackClipConfig } from './components/DeepInspectorPanel';
 import { DeliverWorkspace } from './components/DeliverWorkspace';
@@ -333,8 +335,9 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [isExportingAll, setIsExportingAll] = useState(false);
 
-  // Dedicated Workspace Tabs (Studio | Timeline | Deliver/Export) & 60fps Ref-driven Playback
-  const [workspaceTab, setWorkspaceTab] = useState<'studio' | 'timeline' | 'deliver'>('studio');
+  // Dedicated Workspace Tabs (Studio | Timeline | Paint/Touch-up | Deliver/Export) & 60fps Ref-driven Playback
+  const [workspaceTab, setWorkspaceTab] = useState<'studio' | 'timeline' | 'paint' | 'deliver'>('studio');
+  const [paintPipOpen, setPaintPipOpen] = useState<boolean>(true);
   const isTimelineContext = workspaceTab === 'timeline' || workspaceTab === 'deliver';
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     try {
@@ -436,9 +439,64 @@ export default function App() {
     timelineMutated: boolean;
     cancelled: boolean;
   } | null>(null);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const workspaceTabRef = useRef(workspaceTab);
+  workspaceTabRef.current = workspaceTab;
+  const rigUndoCoalesceRef = useRef<{ key: string; at: number } | null>(null);
   const paramUndoStackRef = useRef<
-    Array<{ params: RigParams; preview: Partial<RigParams> }>
+    Array<
+      | { kind: 'params'; params: RigParams; preview: Partial<RigParams> }
+      | {
+          kind: 'rig';
+          customPins: CustomRigPin[];
+          landmarks: AvatarLandmarks;
+          partMeta: Array<{
+            id: string;
+            visible: boolean;
+            zIndex: number;
+            depth: number;
+            blendMode?: PartBlendMode;
+            tint?: string;
+            physicsScale?: RigPart['physicsScale'];
+          }>;
+          postFx: PostFxSettings;
+        }
+    >
   >([]);
+
+  const pushRigEditUndo = useCallback((coalesceKey?: string) => {
+    const now = performance.now();
+    if (
+      coalesceKey &&
+      rigUndoCoalesceRef.current &&
+      rigUndoCoalesceRef.current.key === coalesceKey &&
+      now - rigUndoCoalesceRef.current.at < 450
+    ) {
+      rigUndoCoalesceRef.current.at = now;
+      return;
+    }
+    rigUndoCoalesceRef.current = coalesceKey ? { key: coalesceKey, at: now } : null;
+    const m = modelRef.current;
+    paramUndoStackRef.current = [
+      ...paramUndoStackRef.current.slice(-49),
+      {
+        kind: 'rig',
+        customPins: (m.customPins || []).map((p) => ({ ...p, partIds: [...p.partIds] })),
+        landmarks: JSON.parse(JSON.stringify(m.landmarks)) as AvatarLandmarks,
+        partMeta: m.parts.map((p) => ({
+          id: p.id,
+          visible: p.visible,
+          zIndex: p.zIndex,
+          depth: p.depth,
+          blendMode: p.blendMode,
+          tint: p.tint,
+          physicsScale: p.physicsScale ? { ...p.physicsScale } : undefined,
+        })),
+        postFx: { ...(settingsRef.current.postFx ?? DEFAULT_POST_FX) },
+      },
+    ];
+  }, []);
   const [audioTrack, setAudioTrack] = useState<LoadedAudioTrack | null>(null);
   const [pendingAudioTrim, setPendingAudioTrim] = useState<{
     file: File;
@@ -462,12 +520,15 @@ export default function App() {
   const [isTimelineExpanded, setIsTimelineExpanded] = useState<boolean>(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState<boolean>(false);
   const layoutMenuRef = useRef<HTMLDivElement | null>(null);
+  const [stageMenuOpen, setStageMenuOpen] = useState<boolean>(false);
+  const stageMenuRef = useRef<HTMLDivElement | null>(null);
 
   const timelineParamsRef = useRef<RigParams | null>({ ...DEFAULT_RIG_PARAMS });
   const timelineVisibilityRef = useRef<Record<string, boolean> | null>(null);
   const timelineZOverridesRef = useRef<Record<string, number> | null>(null);
   const evaluateTimelineParamsAtRef = useRef<((tSec: number) => RigParams) | null>(null);
   const [lintReport, setLintReport] = useState<LintReport | null>(null);
+  const [lintReportSource, setLintReportSource] = useState<'timeline' | 'deliver' | null>(null);
   const [batchShots, setBatchShots] = useState<BatchExportShot[]>([]);
   const [batchExportProgress, setBatchExportProgress] = useState<string | null>(null);
   const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null);
@@ -475,17 +536,43 @@ export default function App() {
   const [isPhysicsBaked, setIsPhysicsBaked] = useState(false);
   const [videoToRigProgress, setVideoToRigProgress] = useState<string | null>(null);
 
-  // Invalidate baked physics cache and stale lint report whenever active model switches
+  // Invalidate baked physics cache, stale lint report & undo stack whenever active model switches
   useEffect(() => {
     bakedPhysicsRef.current = null;
     setIsPhysicsBaked(false);
     setLintReport(null);
+    setLintReportSource(null);
+    paramUndoStackRef.current = [];
+    rigUndoCoalesceRef.current = null;
   }, [model.id]);
   const timelinePinsRef = useRef<CustomRigPin[] | undefined>(undefined);
   const timelinePinsPoolRef = useRef<CustomRigPin[]>([]);
   const loadedAudioFileRef = useRef<File | null>(null);
   const [seamlessLoopExport, setSeamlessLoopExport] = useState<boolean>(true);
   const [isExportingProject, setIsExportingProject] = useState<boolean>(false);
+
+  // Auto-invalidate baked physics cache whenever timeline or physics toggle changes
+  // so stale baked physics from Xuất never overrides edited clips in Timeline
+  useEffect(() => {
+    if (bakedPhysicsRef.current !== null) {
+      bakedPhysicsRef.current = null;
+      setIsPhysicsBaked(false);
+    }
+  }, [timelineProject, settings.physicsEnabled, seamlessLoopExport]);
+
+  // Clean up interactive modes when switching away from their supported workspaces
+  useEffect(() => {
+    if (workspaceTab !== 'studio' && workspaceTab !== 'timeline') {
+      setPlacingRigPin(false);
+    }
+    if (workspaceTab !== 'timeline') {
+      if (isPuppetRecordingRef.current) {
+        isPuppetRecordingRef.current = false;
+        setIsPuppetRecording(false);
+        setTimelinePlaying(false);
+      }
+    }
+  }, [workspaceTab]);
   const audioPlayerRef = useRef<TimelineAudioPlayer>(new TimelineAudioPlayer());
   const audioTrackRef = useRef<LoadedAudioTrack | null>(null);
   audioTrackRef.current = audioTrack;
@@ -558,7 +645,8 @@ export default function App() {
       getTimelineBase(),
       timelineParamsRef.current
     );
-    const previewKeys = Object.keys(previewParams) as Array<keyof RigParams>;
+    const previewKeys =
+      workspaceTab === 'timeline' ? (Object.keys(previewParams) as Array<keyof RigParams>) : [];
     if (previewKeys.length > 0 && timelineParamsRef.current) {
       for (const pk of previewKeys) {
         const pv = previewParams[pk];
@@ -590,17 +678,20 @@ export default function App() {
     }
   }, [workspaceTab, timelineProject, timelineTime, params, previewParams, model.customPins, getTimelineBase]);
 
-  // Close Layout popover on outside click
+  // Close Layout & Stage popovers on outside click
   useEffect(() => {
-    if (!layoutMenuOpen) return;
+    if (!layoutMenuOpen && !stageMenuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (layoutMenuRef.current && !layoutMenuRef.current.contains(e.target as Node)) {
+      if (layoutMenuOpen && layoutMenuRef.current && !layoutMenuRef.current.contains(e.target as Node)) {
         setLayoutMenuOpen(false);
+      }
+      if (stageMenuOpen && stageMenuRef.current && !stageMenuRef.current.contains(e.target as Node)) {
+        setStageMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [layoutMenuOpen]);
+  }, [layoutMenuOpen, stageMenuOpen]);
 
   const handleChangeExportFraming = useCallback((mode: RecordingFramingMode) => {
     setExportFraming(mode);
@@ -747,6 +838,7 @@ export default function App() {
     setSelectedClipId,
     updateTimelineProject,
     schedulePersistModelEdit,
+    onBeforePinMutate: pushRigEditUndo,
     showToast,
     creatorOpen,
     settingsOpen,
@@ -772,6 +864,10 @@ export default function App() {
     handleImportFolderLive,
     handleImportFolderFiles,
     handleReplacePartImage,
+    handleApplyPaintedCanvas,
+    handleSavePaintedPartToDisk,
+    handleExpandModelCanvas,
+    handleAddNewPartImage,
   } = useLiveSourceReload({
     modelRef,
     psdInputRef,
@@ -851,9 +947,10 @@ export default function App() {
       paramsRef.current[key] !== drag.initialParams[key] ||
       previewParamsRef.current[key] !== drag.initialPreview[key];
     if (changed) {
+      rigUndoCoalesceRef.current = null;
       paramUndoStackRef.current = [
-        ...paramUndoStackRef.current.slice(-39),
-        { params: drag.initialParams, preview: drag.initialPreview },
+        ...paramUndoStackRef.current.slice(-49),
+        { kind: 'params', params: drag.initialParams, preview: drag.initialPreview },
       ];
     }
   }, [commitTimelineUndoSnapshot, timelineProjectRef]);
@@ -1345,7 +1442,7 @@ export default function App() {
       refreshOnionSkinGhosts(proj, nextT, tlBase);
 
       const safeDur = Math.max(0.1, proj.durationSec);
-      const ratio = nextT / safeDur;
+      const ratio = Math.max(0, Math.min(1, nextT / safeDur));
       if (playheadBarRef.current) {
         playheadBarRef.current.style.left = `${ratio * 100}%`;
       }
@@ -1708,6 +1805,7 @@ export default function App() {
 
   const handleUpdatePartDeep = useCallback(
     (partId: string, patch: Partial<RigPart>) => {
+      pushRigEditUndo(`part:${partId}`);
       setModel((m) => {
         const next: AvatarModel = {
           ...m,
@@ -1717,7 +1815,7 @@ export default function App() {
         return next;
       });
     },
-    [schedulePersistModelEdit]
+    [pushRigEditUndo, schedulePersistModelEdit]
   );
 
   const handleAddWorkAreaToBatch = useCallback(() => {
@@ -1871,9 +1969,13 @@ export default function App() {
     showToast('Đang thu Puppet Overdub — kéo chuột trên Stage hoặc XY Pad rồi bấm Dừng để nén RDP!');
   }, [getTimelineBase, handleTimelineSeek, puppetPrecision, showToast, updateTimelineProject]);
 
-  const handleChangePostFx = useCallback((next: PostFxSettings) => {
-    setSettings((s) => ({ ...s, postFx: next }));
-  }, []);
+  const handleChangePostFx = useCallback(
+    (next: PostFxSettings) => {
+      pushRigEditUndo('postFx');
+      setSettings((s) => ({ ...s, postFx: next }));
+    },
+    [pushRigEditUndo]
+  );
 
   const handleLoadReferenceBg = useCallback(
     (file: File) => {
@@ -1910,6 +2012,7 @@ export default function App() {
   // V3.0 Sprint 2: Per-Part Blend Modes, Socket Emotion Stickers, Animation Linter & Batch FFmpeg Export
   const handleChangePartBlendMode = useCallback(
     (partId: string, mode: PartBlendMode) => {
+      pushRigEditUndo();
       setModel((prev) => {
         const next: AvatarModel = {
           ...prev,
@@ -1919,7 +2022,7 @@ export default function App() {
         return next;
       });
     },
-    [schedulePersistModelEdit]
+    [pushRigEditUndo, schedulePersistModelEdit]
   );
 
   const handleAddSticker = useCallback(
@@ -1985,21 +2088,25 @@ export default function App() {
     [schedulePersistModelEdit]
   );
 
-  const handleRunLinter = useCallback(() => {
-    const report = lintTimelineProject(
-      timelineProjectRef.current,
-      modelRef.current,
-      getTimelineBase()
-    );
-    setLintReport(report);
-    if (report.issues.length === 0) {
-      showToast('Animation Linter: 0 lỗi, 0 cảnh báo — sẵn sàng xuất!');
-    } else {
-      showToast(
-        `Animation Linter: ${report.errorCount} lỗi, ${report.warningCount} cảnh báo.`
+  const handleRunLinter = useCallback(
+    (source: 'timeline' | 'deliver' = 'deliver') => {
+      const report = lintTimelineProject(
+        timelineProjectRef.current,
+        modelRef.current,
+        getTimelineBase()
       );
-    }
-  }, [getTimelineBase, showToast]);
+      setLintReport(report);
+      setLintReportSource(source);
+      if (report.issues.length === 0) {
+        showToast('Animation Linter: 0 lỗi, 0 cảnh báo — sẵn sàng xuất!');
+      } else {
+        showToast(
+          `Animation Linter: ${report.errorCount} lỗi, ${report.warningCount} cảnh báo.`
+        );
+      }
+    },
+    [getTimelineBase, showToast]
+  );
 
   const handleCheckFfmpegStatus = useCallback(async () => {
     const st = await checkFfmpegStatus();
@@ -2537,9 +2644,14 @@ export default function App() {
     }
   }, [timelinePlaying]);
 
-  // Global Ctrl+Z handler for active slider drags (reverts straight to initial pre-drag value even before mouseup)
+  // Global Ctrl+Z handler for active slider drags & unified Rig/Pin/Part/PostFX/Params undo
   useEffect(() => {
     const onGlobalCtrlZ = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPlacingRigPin(false);
+        return;
+      }
+      if (workspaceTabRef.current === 'paint') return;
       if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || e.shiftKey) return;
       const targetEl = e.target as HTMLElement | null;
       const tag = targetEl?.tagName;
@@ -2566,15 +2678,44 @@ export default function App() {
       if (paramUndoStackRef.current.length > 0) {
         e.preventDefault();
         e.stopPropagation();
+        rigUndoCoalesceRef.current = null;
         const prevSnap = paramUndoStackRef.current[paramUndoStackRef.current.length - 1];
         paramUndoStackRef.current = paramUndoStackRef.current.slice(0, -1);
-        setParams(prevSnap.params);
-        setPreviewParams(prevSnap.preview);
+        if (prevSnap.kind === 'params') {
+          setParams(prevSnap.params);
+          setPreviewParams(prevSnap.preview);
+        } else {
+          setModel((m) => {
+            const metaById = new Map(prevSnap.partMeta.map((pm) => [pm.id, pm]));
+            const restored: AvatarModel = {
+              ...m,
+              customPins: prevSnap.customPins,
+              landmarks: prevSnap.landmarks,
+              parts: m.parts.map((p) => {
+                const pm = metaById.get(p.id);
+                if (!pm) return p;
+                return {
+                  ...p,
+                  visible: pm.visible,
+                  zIndex: pm.zIndex,
+                  depth: pm.depth,
+                  blendMode: pm.blendMode,
+                  tint: pm.tint,
+                  physicsScale: pm.physicsScale,
+                };
+              }),
+            };
+            schedulePersistModelEdit(restored);
+            return restored;
+          });
+          setSettings((s) => ({ ...s, postFx: prevSnap.postFx }));
+          showToast('Đã hoàn tác chỉnh sửa (Ctrl+Z)');
+        }
       }
     };
     window.addEventListener('keydown', onGlobalCtrlZ, true);
     return () => window.removeEventListener('keydown', onGlobalCtrlZ, true);
-  }, [setTimelineProject, showToast]);
+  }, [schedulePersistModelEdit, setTimelineProject, showToast]);
 
   // Keyboard shortcuts for Timeline & Deliver workspaces (Space = Play/Pause, Arrows = Step, 0/Home; clip edit only in Timeline)
   useEffect(() => {
@@ -2679,6 +2820,7 @@ export default function App() {
 
   const handleUpdatePartTint = useCallback(
     (partId: string, tint: string | undefined) => {
+      pushRigEditUndo(`tint:${partId}`);
       setModel((m) => {
         const next: AvatarModel = {
           ...m,
@@ -2688,11 +2830,12 @@ export default function App() {
         return next;
       });
     },
-    [schedulePersistModelEdit]
+    [pushRigEditUndo, schedulePersistModelEdit]
   );
 
   const handleTogglePartVisible = useCallback(
     (partId: string) => {
+      pushRigEditUndo();
       setModel((m) => {
         const next: AvatarModel = {
           ...m,
@@ -2702,7 +2845,7 @@ export default function App() {
         return next;
       });
     },
-    [schedulePersistModelEdit]
+    [pushRigEditUndo, schedulePersistModelEdit]
   );
 
   const handleSelectVariant = useCallback(
@@ -2724,31 +2867,82 @@ export default function App() {
 
   const handleChangePartRole = useCallback(
     (partId: string, role: PartRole) => {
+      pushRigEditUndo();
       const meta = PART_ROLE_META[role];
+      const nextPhysicsGroup: RigPart['physicsGroup'] =
+        role === 'back_hair' ||
+        role === 'twin_tail_l' ||
+        role === 'twin_tail_r' ||
+        role === 'skirt_back' ||
+        role === 'skirt_front'
+          ? 'hair_long'
+          : role === 'front_hair' || role === 'sidelock_l' || role === 'sidelock_r'
+            ? 'hair_front'
+            : role === 'arm_l'
+              ? 'arm_l'
+              : role === 'arm_r'
+                ? 'arm_r'
+                : role === 'accessory'
+                  ? 'accessory'
+                  : role === 'body'
+                    ? 'bust'
+                    : 'none';
+      const nextAnchorSide: RigPart['anchorSide'] =
+        role === 'arm_l' || role === 'arm_r'
+          ? 'inner'
+          : role === 'back_hair' ||
+              role === 'front_hair' ||
+              role === 'twin_tail_l' ||
+              role === 'twin_tail_r' ||
+              role === 'sidelock_l' ||
+              role === 'sidelock_r' ||
+              role === 'skirt_front' ||
+              role === 'skirt_back' ||
+              role === 'accessory'
+            ? 'top'
+            : 'center';
       setModel((m) => {
         const next: AvatarModel = {
           ...m,
-          parts: m.parts.map((p) =>
-            p.id === partId
-              ? {
-                  ...p,
-                  role,
-                  depth: meta?.defaultDepth ?? p.depth,
-                  followHead: meta?.defaultFollowHead ?? p.followHead,
-                  physicsWeight: meta?.defaultPhysics ?? p.physicsWeight,
-                }
-              : p
-          ),
+          parts: m.parts.map((p) => {
+            if (p.id !== partId) return p;
+            const b = p.bounds;
+            const nextPivot =
+              role === 'back_hair' || role === 'front_hair' || role === 'skirt_front' || role === 'skirt_back'
+                ? { x: b.x + b.w * 0.5, y: b.y + b.h * 0.08 }
+                : role === 'twin_tail_l' || role === 'sidelock_l'
+                  ? { x: b.x + b.w * 0.65, y: b.y + b.h * 0.08 }
+                  : role === 'twin_tail_r' || role === 'sidelock_r'
+                    ? { x: b.x + b.w * 0.35, y: b.y + b.h * 0.08 }
+                    : role === 'arm_l'
+                      ? { x: b.x + b.w * 0.85, y: b.y + b.h * 0.12 }
+                      : role === 'arm_r'
+                        ? { x: b.x + b.w * 0.15, y: b.y + b.h * 0.12 }
+                        : role === 'head_base' || role === 'body'
+                          ? m.landmarks.headPivot
+                          : { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 };
+            return {
+              ...p,
+              role,
+              depth: meta?.defaultDepth ?? p.depth,
+              followHead: meta?.defaultFollowHead ?? p.followHead,
+              physicsWeight: meta?.defaultPhysics ?? p.physicsWeight,
+              physicsGroup: nextPhysicsGroup,
+              anchorSide: nextAnchorSide,
+              pivot: nextPivot,
+            };
+          }),
         };
         schedulePersistModelEdit(next);
         return next;
       });
     },
-    [schedulePersistModelEdit]
+    [pushRigEditUndo, schedulePersistModelEdit]
   );
 
   const handleMovePartZ = useCallback(
     (partId: string, dir: 'up' | 'down') => {
+      pushRigEditUndo();
       setModel((m) => {
         const next: AvatarModel = {
           ...m,
@@ -2760,12 +2954,13 @@ export default function App() {
         return next;
       });
     },
-    [schedulePersistModelEdit]
+    [pushRigEditUndo, schedulePersistModelEdit]
   );
 
   const handleReorderPart = useCallback(
     (draggedPartId: string, targetPartId: string, position: 'before' | 'after') => {
       if (draggedPartId === targetPartId) return;
+      pushRigEditUndo();
       setModel((m) => {
         const sortedDesc = [...m.parts].sort((a, b) => b.zIndex - a.zIndex);
         const dragged = sortedDesc.find((p) => p.id === draggedPartId);
@@ -2832,6 +3027,7 @@ export default function App() {
 
   const handleLandmarksChange = useCallback(
     (nextLandmarks: AvatarLandmarks) => {
+      pushRigEditUndo('landmarks');
       setModel((m) => {
         const next: AvatarModel = {
           ...m,
@@ -2847,7 +3043,7 @@ export default function App() {
         return next;
       });
     },
-    [schedulePersistModelEdit]
+    [pushRigEditUndo, schedulePersistModelEdit]
   );
 
   const handleRegeneratePart = useCallback(
@@ -3454,7 +3650,8 @@ export default function App() {
 
   // Dynamic 3-column Dock Order & Resizable Splitter math (Studio & Classic Timeline)
   const isDeliverTab = workspaceTab === 'deliver';
-  const isThreeColDesktop = !isDeliverTab && (workspaceTab === 'studio' || timelineLayout === 'classic');
+  const isPaintTab = workspaceTab === 'paint';
+  const isThreeColDesktop = !isDeliverTab && !isPaintTab && (workspaceTab === 'studio' || timelineLayout === 'classic');
   const [col0, col1, col2] = dock.columnOrder;
   const toolsOrder = dock.columnOrder.indexOf('tools') * 2;
   const stageOrder = dock.columnOrder.indexOf('stage') * 2;
@@ -3601,13 +3798,30 @@ export default function App() {
           audioDurationSec={audioTrack?.durationSec ?? 0}
           audioConfig={audioConfig}
           onSelectPart={setSelectedPartId}
-          onSelectPin={setSelectedPinId}
+          onSelectPin={(id) => {
+            setSelectedPinId(id);
+            if (id) setShowRigPins(true);
+          }}
           onSelectClip={setSelectedClipId}
           onPreviewClip={handlePreviewClipMotion}
           onPushClipUndo={pushTimelineUndoSnapshot}
           onUpdateClip={handleUpdateClipDeep}
           onUpdatePart={handleUpdatePartDeep}
           onUpdatePin={handleUpdateRigPin}
+          editLandmarks={settings.editLandmarks}
+          onToggleEditLandmarks={() => toggleSetting('editLandmarks')}
+          showRigPins={showRigPins}
+          placingRigPin={placingRigPin}
+          onToggleShowRigPins={() => setShowRigPins((v) => !v)}
+          onTogglePlacingRigPin={() => {
+            setPlacingRigPin((v) => {
+              const next = !v;
+              if (next) setShowRigPins(true);
+              return next;
+            });
+          }}
+          onDeletePin={handleDeleteRigPin}
+          onMirrorDuplicatePin={handleMirrorDuplicatePin}
           onUpdateAudioConfig={(patch) => setAudioConfig((prev) => ({ ...prev, ...patch }))}
           onReopenAudioTrim={handleReopenAudioTrim}
           className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
@@ -3886,7 +4100,7 @@ export default function App() {
         </div>
       )}
       {/* TOP FULL-WIDTH ATELIER COMMAND BAR */}
-      <header className="h-[48px] sm:h-[54px] shrink-0 bg-white border-b border-[#E4DFD5] px-2.5 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-2 z-30 min-w-0 overflow-hidden">
+      <header className="h-[48px] sm:h-[52px] shrink-0 bg-white border-b border-[#E4DFD5] px-2 sm:px-3 flex items-center justify-between gap-1.5 z-40 min-w-0 overflow-visible">
         {/* Left: Brand Identity & GitHub Open-Source Link */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -3898,7 +4112,7 @@ export default function App() {
                 <h1 className="text-[13.5px] sm:text-[14px] font-bold tracking-tight text-[#1A1917] leading-none">
                   KomaRig
                 </h1>
-                <span className="hidden xl:inline-block rounded bg-[#254EDB]/10 border border-[#254EDB]/20 px-1.5 py-0.5 font-mono-num text-[9.5px] font-semibold text-[#254EDB]">
+                <span className="hidden 2xl:inline-block rounded bg-[#254EDB]/10 border border-[#254EDB]/20 px-1.5 py-0.5 font-mono-num text-[9.5px] font-semibold text-[#254EDB]">
                   ATELIER
                 </span>
               </div>
@@ -3912,7 +4126,7 @@ export default function App() {
             target="_blank"
             rel="noopener noreferrer"
             title={t('app.githubTitle')}
-            className="hidden xl:inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-[#FAF8F4] hover:border-[#1A1917]/35 hover:bg-white hover:text-[#1A1917] px-2 py-1.5 text-[11.5px] font-medium text-[#4C4843] transition shrink-0"
+            className="hidden 2xl:inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-[#FAF8F4] hover:border-[#1A1917]/35 hover:bg-white hover:text-[#1A1917] px-2 py-1.5 text-[11.5px] font-medium text-[#4C4843] transition shrink-0"
           >
             <svg
               viewBox="0 0 24 24"
@@ -3925,60 +4139,141 @@ export default function App() {
           </a>
         </div>
 
-        {/* Center: Segmented Stage Controls & Backdrop Swatches */}
-        <div className="hidden lg:flex items-center gap-2 shrink-0">
-          <div className="h-8 inline-flex items-center gap-0.5 rounded-lg border border-[#E2DDD3] bg-[#F6F4EE] p-0.5">
-            {stageToggleButtons.map((btn) => {
-              const Icon = btn.icon;
-              const active = settings[btn.key];
-              const isWarmToggle = btn.key === 'editLandmarks' || btn.key === 'showMesh';
+        {/* Center: Compact Grouped Stage & Backdrop Popover (saves ~300px so Studio/Timeline never clip even at 150% zoom) */}
+        {workspaceTab !== 'paint' && (
+          <div className="relative hidden lg:block shrink-0" ref={stageMenuRef}>
+            {(() => {
+              const activeCount = stageToggleButtons.filter((b) => settings[b.key]).length;
+              const curSwatch = STAGE_SWATCHES.find((sw) => sw.id === settings.background) ?? STAGE_SWATCHES[0];
               return (
-                <button
-                  key={btn.key}
-                  title={btn.label}
-                  onClick={() => toggleSetting(btn.key)}
-                  className={`h-7 inline-flex items-center justify-center gap-1 rounded-md px-1.5 2xl:px-2 text-[11px] font-medium whitespace-nowrap leading-none transition cursor-pointer ${
-                    active
-                      ? isWarmToggle
-                        ? 'bg-[#E85D2A] text-white shadow-xs'
-                        : 'bg-[#254EDB] text-white shadow-xs'
-                      : 'text-[#5D5851] hover:text-[#1A1917] hover:bg-white/70'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden 2xl:inline">{btn.label}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLayoutMenuOpen(false);
+                      setFileMenuOpen(false);
+                      setLangMenuOpen(false);
+                      setStageMenuOpen((v) => !v);
+                    }}
+                    title="Tùy chọn Sân khấu (Auto, Track, Blink, Breath, Physics, Mesh, Pins & Nền)"
+                    className={`h-8 inline-flex items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium whitespace-nowrap leading-none transition cursor-pointer ${
+                      stageMenuOpen
+                        ? 'border-[#254EDB] bg-[#EEF2FD] text-[#254EDB]'
+                        : 'border-[#E2DDD3] bg-[#FAF8F4] hover:border-[#254EDB]/40 text-[#3B3834]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full shrink-0"
+                      style={{ backgroundColor: curSwatch.color, border: `1px solid ${curSwatch.ring}` }}
+                    />
+                    <span className="hidden xl:inline">Sân khấu</span>
+                    <span className="font-mono-num text-[10px] opacity-80">{activeCount}/{stageToggleButtons.length}</span>
+                    <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+                  </button>
+                  {stageMenuOpen && (
+                    <div className="absolute left-0 mt-1.5 w-[248px] rounded-xl border border-[#DFD9CE] bg-white p-2 shadow-2xl z-50 space-y-2 text-left">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-[#8C867C] px-1">
+                        Hiển thị &amp; Tương tác Stage
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        {stageToggleButtons.map((btn) => {
+                          const Icon = btn.icon;
+                          const active = settings[btn.key];
+                          const isWarmToggle = btn.key === 'editLandmarks' || btn.key === 'showMesh';
+                          return (
+                            <button
+                              key={btn.key}
+                              type="button"
+                              onClick={() => toggleSetting(btn.key)}
+                              className={`h-7 flex items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition cursor-pointer ${
+                                active
+                                  ? isWarmToggle
+                                    ? 'bg-[#E85D2A] text-white'
+                                    : 'bg-[#254EDB] text-white'
+                                  : 'bg-[#FAF8F4] border border-[#E4DFD5] text-[#4C4843] hover:border-[#254EDB]/50'
+                              }`}
+                            >
+                              <Icon className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{btn.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="pt-1.5 border-t border-[#ECE7DE] space-y-1">
+                        <div className="text-[10px] font-semibold uppercase tracking-wide text-[#8C867C] px-1">
+                          Rig Pin Bộ phận ({model.customPins?.length ?? 0})
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowRigPins((v) => !v);
+                              setStageMenuOpen(false);
+                            }}
+                            title="Hiện/ẩn các điểm Rig Pin gắn trên từng bộ phận"
+                            className={`h-7 flex items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition cursor-pointer ${
+                              showRigPins
+                                ? 'bg-[#254EDB] text-white'
+                                : 'bg-[#FAF8F4] border border-[#E4DFD5] text-[#4C4843] hover:border-[#254EDB]/50'
+                            }`}
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{showRigPins ? 'Đang hiện Pin' : 'Hiện Part Pin'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlacingRigPin((v) => {
+                                const next = !v;
+                                if (next) setShowRigPins(true);
+                                return next;
+                              });
+                              setStageMenuOpen(false);
+                            }}
+                            title="Click để đặt Rig Pin mới trực tiếp lên bộ phận trên nhân vật"
+                            className={`h-7 flex items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition cursor-pointer ${
+                              placingRigPin
+                                ? 'bg-[#E85D2A] text-white'
+                                : 'bg-[#FAF8F4] border border-[#E4DFD5] text-[#4C4843] hover:border-[#E85D2A]/50'
+                            }`}
+                          >
+                            <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{placingRigPin ? 'Đang đặt...' : '+ Đặt Pin mới'}</span>
+                          </button>
+                        </div>
+                      </div>
+                      <div className="pt-1.5 border-t border-[#ECE7DE] flex items-center justify-between px-1">
+                        <span className="text-[10.5px] font-medium text-[#7A746C]">
+                          {t('stage.backdropLabel')}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {STAGE_SWATCHES.map((sw) => {
+                            const selected = settings.background === sw.id;
+                            return (
+                              <button
+                                key={sw.id}
+                                type="button"
+                                title={getStageBgLabel(sw.id)}
+                                onClick={() => setSettings((s) => ({ ...s, background: sw.id }))}
+                                className={`w-4.5 h-4.5 rounded-full transition cursor-pointer ${
+                                  selected ? 'ring-2 ring-offset-1 ring-[#254EDB] scale-110' : 'hover:scale-105'
+                                }`}
+                                style={{
+                                  backgroundColor: sw.color,
+                                  border: `1px solid ${sw.ring}`,
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
               );
-            })}
+            })()}
           </div>
-
-          {/* Physical Backdrop Swatches */}
-          <div
-            className="hidden xl:inline-flex items-center gap-1.5 rounded-lg border border-[#E2DDD3] bg-[#F6F4EE] px-2 py-1 shrink-0"
-            title={t('stage.backdropTitle')}
-          >
-            <span className="hidden 2xl:inline text-[10.5px] text-[#7A746C] mr-0.5 whitespace-nowrap">
-              {t('stage.backdropLabel')}
-            </span>
-            {STAGE_SWATCHES.map((sw) => {
-              const selected = settings.background === sw.id;
-              return (
-                <button
-                  key={sw.id}
-                  title={getStageBgLabel(sw.id)}
-                  onClick={() => setSettings((s) => ({ ...s, background: sw.id }))}
-                  className={`w-4 h-4 rounded-full transition cursor-pointer ${
-                    selected ? 'ring-2 ring-offset-1 ring-[#254EDB] scale-110' : 'hover:scale-105'
-                  }`}
-                  style={{
-                    backgroundColor: sw.color,
-                    border: `1px solid ${sw.ring}`,
-                  }}
-                />
-              );
-            })}
-          </div>
-        </div>
+        )}
 
         {/* Right: Workspace Tab Switcher, Telemetry, Language Switcher, History, Import/Export, Settings & Create CTA */}
         <div className="flex items-center gap-1.5 shrink-0">
@@ -4015,6 +4310,23 @@ export default function App() {
             >
               <Film className="w-3 h-3 shrink-0" />
               <span>Timeline</span>
+            </button>
+            <button
+              type="button"
+              title="Vẽ bù & vá lỗi tách lớp AI trực tiếp trên từng Part (áp dụng tức thì vào Rig)"
+              onClick={() => {
+                setTimelinePlaying(false);
+                setActiveMotion(null);
+                setWorkspaceTab('paint');
+              }}
+              className={`h-7 inline-flex items-center justify-center gap-1 rounded-md px-2 text-[11px] font-semibold leading-none transition cursor-pointer ${
+                workspaceTab === 'paint'
+                  ? 'bg-[#7C3AED] text-white shadow-xs'
+                  : 'text-[#6D675F] hover:text-[#1A1917]'
+              }`}
+            >
+              <Paintbrush className="w-3 h-3 shrink-0" />
+              <span>Vẽ bù</span>
             </button>
             <button
               type="button"
@@ -4178,11 +4490,6 @@ export default function App() {
                 </p>
               </div>
             )}
-          </div>
-
-          <div className="hidden 2xl:flex items-center gap-1.5 rounded-md border border-[#E5E0D6] bg-[#FAF8F4] px-2 py-1 font-mono-num text-[11px] text-[#4C4843]">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#1F8A5B]" />
-            {fps} FPS
           </div>
 
           {/* Language Switcher (zh / en / ja) */}
@@ -4500,7 +4807,7 @@ export default function App() {
             onToggleAudioMuted={() => setAudioConfig((p) => ({ ...p, muted: !p.muted }))}
             onChangeAudioVolume={(vol) => setAudioConfig((p) => ({ ...p, volume: vol, muted: false }))}
             lintReport={lintReport}
-            onRunLinter={handleRunLinter}
+            onRunLinter={() => handleRunLinter('deliver')}
             onSeekToSec={handleTimelineSeek}
             batchShots={batchShots}
             batchExportProgress={batchExportProgress}
@@ -4844,9 +5151,12 @@ onUpdatePartTint={handleUpdatePartTint}
                   onTogglePuppetRecord={handleTogglePuppetRecord}
                   onMultiBandAudioReactive={handleMultiBandAudioReactive}
                   stickers={model.stickers}
-                  lintReport={lintReport}
-                  onRunLinter={handleRunLinter}
-                  onClearLintReport={() => setLintReport(null)}
+                  lintReport={lintReportSource === 'timeline' ? lintReport : null}
+                  onRunLinter={() => handleRunLinter('timeline')}
+                  onClearLintReport={() => {
+                    setLintReport(null);
+                    setLintReportSource(null);
+                  }}
                   batchShots={batchShots}
                   onChangeBatchShots={setBatchShots}
                   onRunBatchExport={handleRunBatchExport}
@@ -4880,28 +5190,84 @@ onUpdatePartTint={handleUpdatePartTint}
           </>
         )}
 
-        {/* PERSISTENT LIVE2D STAGE (Never unmounts across Studio / Portrait Right / Portrait Left / Classic / Dock Reorder!) */}
+        {/* TOUCH-UP / INPAINT STUDIO WORKSPACE (KomaRig 4.0) */}
+        {isPaintTab && (
+          <div className="flex-1 min-w-0 h-full flex relative z-20">
+            <PaintWorkspace
+              model={model}
+              selectedPartId={selectedPartId ?? model.parts[0]?.id ?? null}
+              onSelectPart={setSelectedPartId}
+              onApplyPaintedCanvas={handleApplyPaintedCanvas}
+              onSavePaintedPartToDisk={handleSavePaintedPartToDisk}
+              onTogglePartVisible={handleTogglePartVisible}
+              onReorderPart={handleReorderPart}
+              onExpandModelCanvas={handleExpandModelCanvas}
+              onAddNewPartImage={handleAddNewPartImage}
+              canOverwriteDisk={liveLinkStatus?.kind === 'png-folder'}
+              diskTargetLabel={liveLinkStatus?.kind === 'png-folder' ? liveLinkStatus.label : null}
+            />
+            {!paintPipOpen && (
+              <button
+                type="button"
+                onClick={() => setPaintPipOpen(true)}
+                title="Mở lại ô xem trước Live Rig PiP"
+                className="fixed right-[304px] bottom-4 z-40 h-8 px-3 rounded-full border border-[#DFD9CE] bg-[#FAF8F4] text-[11px] font-semibold text-[#1A1917] shadow-lg hover:border-[#254EDB] cursor-pointer"
+              >
+                Live Rig (PiP)
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* PERSISTENT LIVE2D STAGE (Never unmounts across Studio / Timeline / Paint PiP / Deliver!) */}
         <main
-          style={{
-            order: isDeliverTab
-              ? 2
-              : workspaceTab === 'timeline' && timelineLayout !== 'classic' && isDesktopLg
-                ? timelineLayout === 'portrait-left'
-                  ? 0
-                  : 4
-                : stageOrder,
+          style={
+            isPaintTab
+              ? undefined
+              : {
+                  order: isDeliverTab
+                    ? 2
+                    : workspaceTab === 'timeline' && timelineLayout !== 'classic' && isDesktopLg
+                      ? timelineLayout === 'portrait-left'
+                        ? 0
+                        : 4
+                      : stageOrder,
+                }
+          }
+          onDragOver={(e) => {
+            if (!isPaintTab) handleDockDragOver('stage', e);
           }}
-          onDragOver={(e) => handleDockDragOver('stage', e)}
           onDragLeave={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node) && dockHoverZone === 'stage') {
+            if (!isPaintTab && !e.currentTarget.contains(e.relatedTarget as Node) && dockHoverZone === 'stage') {
               setDockHoverZone(null);
             }
           }}
-          onDrop={(e) => handleDockDrop('stage', e)}
-          className="relative flex-1 h-full min-w-0 overflow-hidden flex flex-col"
+          onDrop={(e) => {
+            if (!isPaintTab) handleDockDrop('stage', e);
+          }}
+          className={
+            isPaintTab
+              ? paintPipOpen
+                ? 'fixed right-[304px] bottom-4 w-[210px] h-[250px] rounded-xl border border-[#DFD9CE] bg-[#FAF8F4] shadow-2xl overflow-hidden flex flex-col z-40'
+                : 'fixed right-[304px] bottom-4 w-0 h-0 opacity-0 pointer-events-none overflow-hidden'
+              : 'relative flex-1 h-full min-w-0 overflow-hidden flex flex-col'
+          }
         >
-          {renderDockDropOverlay('stage', 'Sân khấu')}
-          {renderDockHeader('stage', 'Sân khấu (Stage)')}
+          {!isPaintTab && renderDockDropOverlay('stage', 'Sân khấu')}
+          {!isPaintTab && renderDockHeader('stage', 'Sân khấu (Stage)')}
+          {isPaintTab && paintPipOpen && (
+            <div className="h-6 shrink-0 px-2 bg-[#F1EDE5] border-b border-[#E4DFD5] flex items-center justify-between text-[10px] font-semibold text-[#5C5750]">
+              <span>Live Rig (PiP)</span>
+              <button
+                type="button"
+                onClick={() => setPaintPipOpen(false)}
+                title="Thu gọn ô Live Rig PiP"
+                className="px-1 rounded hover:bg-white text-[#7A746C] hover:text-[#1A1917] cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          )}
           {/* Interactive Live2D Canvas Area */}
           <div className="relative flex-1 min-h-0 w-full overflow-hidden">
             <Live2DStage
@@ -4914,6 +5280,7 @@ onUpdatePartTint={handleUpdatePartTint}
               highlightedPartId={highlightedPartId}
               resetCameraTrigger={resetCameraTrigger}
               onFpsUpdate={setFps}
+              fpsDisplay={fps}
               onEffectiveParamsSample={isTimelineContext && timelinePlaying ? undefined : setLiveParams}
               onLandmarksChange={handleLandmarksChange}
               onMotionComplete={() => setActiveMotion(null)}
@@ -4925,8 +5292,8 @@ onUpdatePartTint={handleUpdatePartTint}
               timelineTimeRef={timelineTimeRef}
               evaluateTimelineParamsAtRef={evaluateTimelineParamsAtRef}
               smartLinks={smartLinks}
-              showRigPins={workspaceTab === 'timeline' && showRigPins}
-              placingRigPin={workspaceTab === 'timeline' && placingRigPin}
+              showRigPins={(workspaceTab === 'studio' || workspaceTab === 'timeline') && showRigPins}
+              placingRigPin={(workspaceTab === 'studio' || workspaceTab === 'timeline') && placingRigPin}
               selectedPinId={selectedPinId}
               onSelectRigPin={setSelectedPinId}
               onPlaceRigPin={handlePlaceRigPin}
@@ -5383,7 +5750,7 @@ onUpdatePartTint={handleUpdatePartTint}
             onToggleAudioMuted={() => setAudioConfig((p) => ({ ...p, muted: !p.muted }))}
             onChangeAudioVolume={(vol) => setAudioConfig((p) => ({ ...p, volume: vol, muted: false }))}
             lintReport={lintReport}
-            onRunLinter={handleRunLinter}
+            onRunLinter={() => handleRunLinter('deliver')}
             onSeekToSec={handleTimelineSeek}
             batchShots={batchShots}
             batchExportProgress={batchExportProgress}
@@ -5478,9 +5845,12 @@ onUpdatePartTint={handleUpdatePartTint}
                 onTogglePuppetRecord={handleTogglePuppetRecord}
                 onMultiBandAudioReactive={handleMultiBandAudioReactive}
                 stickers={model.stickers}
-                lintReport={lintReport}
-                onRunLinter={handleRunLinter}
-                onClearLintReport={() => setLintReport(null)}
+                lintReport={lintReportSource === 'timeline' ? lintReport : null}
+                onRunLinter={() => handleRunLinter('timeline')}
+                onClearLintReport={() => {
+                  setLintReport(null);
+                  setLintReportSource(null);
+                }}
                 batchShots={batchShots}
                 onChangeBatchShots={setBatchShots}
                 onRunBatchExport={handleRunBatchExport}

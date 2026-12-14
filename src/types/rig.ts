@@ -233,6 +233,9 @@ export interface PostFxSettings {
   colorTemp?: number; // -1 (cool) .. +1 (warm)
   /** V3.5 2D Velocity Smear / Motion trail intensity (0..1) */
   smearStrength?: number;
+  /** V4.0 Authentic 2D Animation FX: Genga Pencil Contour & 90s Cel Shading Posterize */
+  sketchEdge?: number; // 0 .. 1
+  celPosterize?: number; // 0 .. 1
 }
 
 export const DEFAULT_POST_FX: PostFxSettings = {

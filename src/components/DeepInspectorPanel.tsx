@@ -2,12 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Crosshair,
+  Eye,
+  FlipHorizontal2,
   Layers,
   MapPin,
+  Plus,
   RotateCcw,
   Scissors,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -52,6 +57,14 @@ export interface DeepInspectorPanelProps {
   ) => void;
   onUpdatePart?: (partId: string, patch: Partial<RigPart>) => void;
   onUpdatePin?: (pinId: string, patch: Partial<CustomRigPin>) => void;
+  editLandmarks?: boolean;
+  onToggleEditLandmarks?: () => void;
+  showRigPins?: boolean;
+  placingRigPin?: boolean;
+  onToggleShowRigPins?: () => void;
+  onTogglePlacingRigPin?: () => void;
+  onDeletePin?: (pinId: string) => void;
+  onMirrorDuplicatePin?: (pinId: string) => void;
   onUpdateAudioConfig?: (patch: Partial<AudioTrackClipConfig>) => void;
   onReopenAudioTrim?: () => void;
   className?: string;
@@ -405,6 +418,14 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
   onUpdateClip,
   onUpdatePart,
   onUpdatePin,
+  editLandmarks = false,
+  onToggleEditLandmarks,
+  showRigPins = false,
+  placingRigPin = false,
+  onToggleShowRigPins,
+  onTogglePlacingRigPin,
+  onDeletePin,
+  onMirrorDuplicatePin,
   onUpdateAudioConfig,
   onReopenAudioTrim,
   className = '',
@@ -421,6 +442,7 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
     if (audioName) return 'audio';
     return 'clip';
   });
+  const [showAdvancedPinCoords, setShowAdvancedPinCoords] = useState(false);
 
   const prevIdsRef = useRef<{
     clipId: string | null;
@@ -1069,13 +1091,99 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
   };
 
   const renderPinTab = () => {
+    const LANDMARK_BADGES: Array<{ label: string; color: string }> = [
+      { label: 'Cổ/Đầu', color: '#e85d2a' },
+      { label: 'Tâm đầu', color: '#254edb' },
+      { label: 'Mắt trái', color: '#0d9488' },
+      { label: 'Mắt phải', color: '#0d9488' },
+      { label: 'Miệng', color: '#d97706' },
+      { label: 'Tóc trái', color: '#4f46e5' },
+      { label: 'Tóc phải', color: '#4f46e5' },
+      { label: 'Ngực', color: '#be123c' },
+    ];
+
+    const landmarkCard = onToggleEditLandmarks ? (
+      <div className="rounded-lg border border-[#E4DFD5] bg-white p-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#7A746C]">
+            Khớp gốc có sẵn (8 Pins)
+          </span>
+          <button
+            type="button"
+            onClick={onToggleEditLandmarks}
+            title="Bật để hiện toàn bộ 8 điểm Khớp gốc trên nhân vật và kéo chỉnh trực tiếp"
+            className={`h-6 inline-flex items-center gap-1 rounded-md px-2 text-[10.5px] font-semibold transition cursor-pointer ${
+              editLandmarks
+                ? 'bg-[#E85D2A] text-white'
+                : 'border border-[#DFD9CE] bg-[#FAF8F4] text-[#1A1917] hover:border-[#E85D2A]'
+            }`}
+          >
+            <Crosshair className="w-3 h-3 shrink-0" />
+            <span>{editLandmarks ? 'Đang hiện 8 Pin' : 'Hiện 8 Khớp gốc'}</span>
+          </button>
+        </div>
+        {editLandmarks && (
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            {LANDMARK_BADGES.map((b) => (
+              <span
+                key={b.label}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9.5px] font-medium bg-[#FAF8F4] border border-[#E4DFD5] text-[#4C4843]"
+              >
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: b.color }} />
+                {b.label}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    ) : null;
+
+    const pinToolbar = (
+      <div className="space-y-2">
+        {landmarkCard}
+        <div className="flex items-center gap-1.5">
+          {onTogglePlacingRigPin && (
+            <button
+              type="button"
+              onClick={onTogglePlacingRigPin}
+              title="Bấm rồi click trực tiếp lên bộ phận trên sân khấu để gắn Pin mới"
+              className={`flex-1 h-7 inline-flex items-center justify-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition cursor-pointer ${
+                placingRigPin
+                  ? 'bg-[#E85D2A] text-white'
+                  : 'bg-[#254EDB] hover:bg-[#1D40BC] text-white'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{placingRigPin ? 'Click lên nhân vật...' : 'Đặt Pin mới'}</span>
+            </button>
+          )}
+          {onToggleShowRigPins && (
+            <button
+              type="button"
+              onClick={onToggleShowRigPins}
+              title={showRigPins ? 'Ẩn các điểm Rig Pin trên sân khấu' : 'Hiện các điểm Rig Pin trên sân khấu'}
+              className={`h-7 px-2 inline-flex items-center justify-center gap-1 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
+                showRigPins
+                  ? 'border-[#254EDB]/40 bg-[#EEF2FD] text-[#254EDB]'
+                  : 'border-[#DFD9CE] bg-white text-[#6D675F] hover:text-[#1A1917]'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>{showRigPins ? 'Hiện' : 'Ẩn'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+
     if (!selectedPin) {
       return (
         <div className="space-y-2">
+          {pinToolbar}
           {pins.length > 0 && onSelectPin && (
             <div className="rounded-lg border border-[#E4DFD5] bg-white p-2 space-y-1">
               <span className="block text-[9.5px] font-semibold uppercase tracking-wider text-[#7A746C]">
-                Chọn nhanh Pin
+                Chọn nhanh Pin ({pins.length})
               </span>
               <select
                 value=""
@@ -1094,19 +1202,21 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
             </div>
           )}
           <div className="rounded-lg border border-dashed border-[#E4DFD5] bg-white p-3 text-center text-[11px] text-[#7A746C]">
-            Chưa chọn Pin
+            {pins.length === 0
+              ? 'Chưa có Part Pin nào — bấm "Đặt Pin mới" rồi click lên bộ phận'
+              : 'Chọn 1 Pin để tinh chỉnh bán kính, lò xo và độ lệch'}
           </div>
         </div>
       );
     }
 
-    const boundText =
-      selectedPin.partIds.length > 0 ? selectedPin.partIds.join(', ') : 'All parts';
+    const boundPartId = selectedPin.partIds.length === 1 ? selectedPin.partIds[0] : '';
 
     return (
       <div className="space-y-2.5">
+        {pinToolbar}
         <div className="rounded-lg border border-[#E4DFD5] bg-white p-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-1.5">
             {pins.length > 1 && onSelectPin ? (
               <select
                 value={selectedPin.id}
@@ -1121,102 +1231,166 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
                 ))}
               </select>
             ) : (
-              <span className="text-[11.5px] font-semibold text-[#1A1917] truncate">
+              <span className="text-[11.5px] font-semibold text-[#1A1917] truncate flex-1">
                 {selectedPin.name}
               </span>
             )}
-            <span className="font-mono text-[9.5px] text-[#7A746C] shrink-0">
-              {selectedPin.id}
-            </span>
+            <div className="flex items-center gap-1 shrink-0">
+              {onMirrorDuplicatePin && (
+                <button
+                  type="button"
+                  onClick={() => onMirrorDuplicatePin(selectedPin.id)}
+                  title="Nhân bản Pin đối xứng Trái ↔ Phải"
+                  className="h-6 w-6 inline-flex items-center justify-center rounded border border-[#E4DFD5] bg-[#FAF8F4] text-[#5C5750] hover:text-[#254EDB] hover:border-[#254EDB]/40 transition cursor-pointer"
+                >
+                  <FlipHorizontal2 className="w-3 h-3" />
+                </button>
+              )}
+              {onDeletePin && (
+                <button
+                  type="button"
+                  onClick={() => onDeletePin(selectedPin.id)}
+                  title="Xóa Pin này"
+                  className="h-6 w-6 inline-flex items-center justify-center rounded border border-[#E4DFD5] bg-[#FAF8F4] text-[#5C5750] hover:text-[#DC2626] hover:border-[#DC2626]/40 transition cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+            </div>
           </div>
-          <div
-            className="text-[10px] text-[#7A746C] truncate"
-            title={`Bound Parts: ${boundText}`}
-          >
-            Bound: <span className="font-mono text-[#1A1917]">{boundText}</span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-medium text-[#7A746C] shrink-0">Gắn Part:</span>
+            <select
+              value={boundPartId}
+              onChange={(e) => {
+                const v = e.target.value;
+                onUpdatePin?.(selectedPin.id, { partIds: v ? [v] : [] });
+              }}
+              title="Chọn bộ phận chịu ảnh hưởng của Pin này (hoặc Tất cả bộ phận)"
+              className="flex-1 min-w-0 h-6 rounded border border-[#E4DFD5] bg-[#FAF8F4] px-1.5 text-[10.5px] text-[#1A1917] focus:outline-none focus:border-[#254EDB] cursor-pointer"
+            >
+              <option value="">Tất cả bộ phận</option>
+              {sortedParts.map((part) => (
+                <option key={part.id} value={part.id}>
+                  {getPartDisplayName(part)} (z:{part.zIndex})
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
         <div className="rounded-lg border border-[#E4DFD5] bg-white p-2 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#7A746C]">
+              Điều chỉnh Pin
+            </span>
+            {(Math.abs(selectedPin.dx) > 0.001 ||
+              Math.abs(selectedPin.dy) > 0.001 ||
+              Math.abs(selectedPin.rotDeg) > 0.1) && (
+              <button
+                type="button"
+                onClick={() => onUpdatePin?.(selectedPin.id, { dx: 0, dy: 0, rotDeg: 0 })}
+                title="Đưa Pin về đúng vị trí gốc (không biến dạng)"
+                className="h-5 inline-flex items-center gap-1 rounded border border-[#E4DFD5] bg-[#FAF8F4] px-1.5 text-[10px] font-medium text-[#5C5750] hover:text-[#1A1917] cursor-pointer"
+              >
+                <RotateCcw className="w-2.5 h-2.5" />
+                <span>Về gốc</span>
+              </button>
+            )}
+          </div>
+
           <CompactSlider
-            label="Radius"
+            label="Vùng kéo"
             value={selectedPin.radius}
             min={0.05}
             max={0.5}
             step={0.01}
-            display={selectedPin.radius.toFixed(2)}
-            tooltip="Bán kính ảnh hưởng MLS quanh Pin (0.05–0.5)"
+            display={`${Math.round(selectedPin.radius * 100)}%`}
+            tooltip="Độ rộng vùng bộ phận bị kéo theo quanh Pin (hiển thị bằng vòng nét đứt trên sân khấu)"
             onChange={(v) => onUpdatePin?.(selectedPin.id, { radius: v })}
           />
 
           <CompactSlider
-            label="Spring"
+            label="Độ nảy lò xo"
             value={selectedPin.spring ?? 0}
             min={0}
             max={1}
             step={0.02}
             display={`${Math.round((selectedPin.spring ?? 0) * 100)}%`}
-            tooltip="Độ nảy quán tính lò xo của Pin (0–1)"
+            tooltip="Độ nảy quán tính mềm tự động khi nhân vật chuyển động (0% = cứng)"
             warm
             onChange={(v) => onUpdatePin?.(selectedPin.id, { spring: v })}
           />
 
-          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-            <CompactSlider
-              label="Coord X"
-              value={selectedPin.x}
-              min={0}
-              max={1}
-              step={0.005}
-              display={selectedPin.x.toFixed(3)}
-              tooltip="Toạ độ chuẩn hoá X trên canvas (0..1)"
-              onChange={(v) => onUpdatePin?.(selectedPin.id, { x: v })}
-            />
-            <CompactSlider
-              label="Coord Y"
-              value={selectedPin.y}
-              min={0}
-              max={1}
-              step={0.005}
-              display={selectedPin.y.toFixed(3)}
-              tooltip="Toạ độ chuẩn hoá Y trên canvas (0..1)"
-              onChange={(v) => onUpdatePin?.(selectedPin.id, { y: v })}
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[#E4DFD5]/70">
-            <CompactSlider
-              label="Offset dX"
-              value={selectedPin.dx}
-              min={-0.15}
-              max={0.15}
-              step={0.002}
-              display={selectedPin.dx.toFixed(3)}
-              tooltip="Độ dịch biến dạng theo trục X (-0.15..0.15)"
-              onChange={(v) => onUpdatePin?.(selectedPin.id, { dx: v })}
-            />
-            <CompactSlider
-              label="Offset dY"
-              value={selectedPin.dy}
-              min={-0.15}
-              max={0.15}
-              step={0.002}
-              display={selectedPin.dy.toFixed(3)}
-              tooltip="Độ dịch biến dạng theo trục Y (-0.15..0.15)"
-              onChange={(v) => onUpdatePin?.(selectedPin.id, { dy: v })}
-            />
-          </div>
-
           <CompactSlider
-            label="Rotate"
+            label="Xoay"
             value={selectedPin.rotDeg}
             min={-45}
             max={45}
             step={0.5}
             display={`${selectedPin.rotDeg.toFixed(1)}°`}
-            tooltip="Góc xoay quanh tâm Pin (-45°..45°)"
+            tooltip="Xoay cục bộ quanh tâm Pin (-45° đến +45°)"
             onChange={(v) => onUpdatePin?.(selectedPin.id, { rotDeg: v })}
           />
+
+          <div className="pt-1 border-t border-[#E4DFD5]/70">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedPinCoords((v) => !v)}
+              className="w-full flex items-center justify-between text-[10px] font-medium text-[#7A746C] hover:text-[#1A1917] cursor-pointer py-0.5"
+            >
+              <span>Tọa độ số (nâng cao)</span>
+              <span>{showAdvancedPinCoords ? '▾' : '▸'}</span>
+            </button>
+            {showAdvancedPinCoords && (
+              <div className="mt-1.5 space-y-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <CompactSlider
+                    label="Gốc X"
+                    value={selectedPin.x}
+                    min={0}
+                    max={1}
+                    step={0.005}
+                    display={selectedPin.x.toFixed(3)}
+                    tooltip="Vị trí neo X trên nhân vật (hoặc giữ Alt + kéo chấm Pin trên sân khấu)"
+                    onChange={(v) => onUpdatePin?.(selectedPin.id, { x: v })}
+                  />
+                  <CompactSlider
+                    label="Gốc Y"
+                    value={selectedPin.y}
+                    min={0}
+                    max={1}
+                    step={0.005}
+                    display={selectedPin.y.toFixed(3)}
+                    tooltip="Vị trí neo Y trên nhân vật (hoặc giữ Alt + kéo chấm Pin trên sân khấu)"
+                    onChange={(v) => onUpdatePin?.(selectedPin.id, { y: v })}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <CompactSlider
+                    label="Kéo dX"
+                    value={selectedPin.dx}
+                    min={-0.15}
+                    max={0.15}
+                    step={0.002}
+                    display={selectedPin.dx.toFixed(3)}
+                    tooltip="Độ kéo lệch ngang (kéo trực tiếp chấm Pin trên sân khấu cho nhanh)"
+                    onChange={(v) => onUpdatePin?.(selectedPin.id, { dx: v })}
+                  />
+                  <CompactSlider
+                    label="Kéo dY"
+                    value={selectedPin.dy}
+                    min={-0.15}
+                    max={0.15}
+                    step={0.002}
+                    display={selectedPin.dy.toFixed(3)}
+                    tooltip="Độ kéo lệch dọc (kéo trực tiếp chấm Pin trên sân khấu cho nhanh)"
+                    onChange={(v) => onUpdatePin?.(selectedPin.id, { dy: v })}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     );

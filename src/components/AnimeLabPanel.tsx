@@ -624,6 +624,30 @@ export const AnimeLabPanel: React.FC<AnimeLabPanelProps> = ({
             defaultValue={0}
             onChange={(v) => patchFx({ halftone: v })}
           />
+
+          <CompactSlider
+            label="Nét chì Genga"
+            value={postFx.sketchEdge ?? 0}
+            min={0}
+            max={1}
+            step={0.01}
+            badge={pctText(postFx.sketchEdge ?? 0)}
+            title="Giả lập bản vẽ chì key-animation (Genga/Douga) bắt nét toàn bộ đường viền trong & ngoài các layer (0..1)"
+            defaultValue={0}
+            onChange={(v) => patchFx({ sketchEdge: v })}
+          />
+
+          <CompactSlider
+            label="Màu Cel 90s"
+            value={postFx.celPosterize ?? 0}
+            min={0}
+            max={1}
+            step={0.01}
+            badge={pctText(postFx.celPosterize ?? 0)}
+            title="Phân dải màu phẳng kiểu phim nhựa Cel Anime thập niên 90 (0..1)"
+            defaultValue={0}
+            onChange={(v) => patchFx({ celPosterize: v })}
+          />
         </div>
       </LabSection>
 

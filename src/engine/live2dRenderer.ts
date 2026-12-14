@@ -146,6 +146,7 @@ const POST_FRAG_SRC = `
   uniform float u_bloom;
   uniform vec4 u_fxExt1; // x: diffusion, y: filmGrain, z: speedlines, w: vignette
   uniform vec4 u_fxExt2; // x: halftone, y: celCrisp, z: gateWeave, w: smearStrength
+  uniform vec2 u_fxExt3; // x: sketchEdge (Genga), y: celPosterize (90s Cel)
   uniform vec4 u_colorGrade; // x: exposure, y: contrast, z: saturation, w: temp
   uniform vec2 u_smearVec;
 
@@ -162,19 +163,27 @@ const POST_FRAG_SRC = `
       uv += vec2(wx, wy) * u_texelSize * (3.2 * u_fxExt2.z);
     }
 
-    // 1) Hand-Drawn Line Boil (6-8 Hz quantized UV jitter strictly on alpha edges)
+    // 1) Hand-Drawn 2D Animation Line Boil (8 Hz quantized UV jitter across BOTH outer silhouette AND interior layer lineart!)
     if (u_lineBoil > 0.005) {
-      float stepT = floor(u_time * 7.0);
-      float aC = texture2D(u_tex, uv).a;
-      float aL = texture2D(u_tex, uv - vec2(u_texelSize.x * 2.0, 0.0)).a;
-      float aR = texture2D(u_tex, uv + vec2(u_texelSize.x * 2.0, 0.0)).a;
-      float aU = texture2D(u_tex, uv + vec2(0.0, u_texelSize.y * 2.0)).a;
-      float aD = texture2D(u_tex, uv - vec2(0.0, u_texelSize.y * 2.0)).a;
-      float edge = clamp((abs(aR - aL) + abs(aU - aD)) * 1.8 + step(0.02, aC) * step(aC, 0.96), 0.0, 1.0);
-      vec2 cell = floor(uv * 90.0);
+      float stepT = floor(u_time * 8.0);
+      vec4 tC = texture2D(u_tex, uv);
+      vec4 tL = texture2D(u_tex, uv - vec2(u_texelSize.x * 2.0, 0.0));
+      vec4 tR = texture2D(u_tex, uv + vec2(u_texelSize.x * 2.0, 0.0));
+      vec4 tU = texture2D(u_tex, uv + vec2(0.0, u_texelSize.y * 2.0));
+      vec4 tD = texture2D(u_tex, uv - vec2(0.0, u_texelSize.y * 2.0));
+      float alphaEdge = (abs(tR.a - tL.a) + abs(tU.a - tD.a)) * 1.8 + step(0.02, tC.a) * step(tC.a, 0.96);
+      float lC = dot(tC.rgb, vec3(0.299, 0.587, 0.114));
+      float lL = dot(tL.rgb, vec3(0.299, 0.587, 0.114));
+      float lR = dot(tR.rgb, vec3(0.299, 0.587, 0.114));
+      float lU = dot(tU.rgb, vec3(0.299, 0.587, 0.114));
+      float lD = dot(tD.rgb, vec3(0.299, 0.587, 0.114));
+      float lumaEdge = (abs(lR - lL) + abs(lU - lD)) * tC.a;
+      float inkWeight = 1.0 + smoothstep(0.55, 0.14, lC) * 1.2;
+      float edge = clamp(alphaEdge + lumaEdge * 2.4 * inkWeight, 0.0, 1.0);
+      vec2 cell = floor(uv * 82.0);
       float n1 = fract(sin(dot(cell + stepT * 13.7, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
       float n2 = fract(sin(dot(cell + stepT * 29.3, vec2(39.346, 11.135))) * 43758.5453) - 0.5;
-      uv += vec2(n1, n2) * u_texelSize * (2.6 * u_lineBoil * edge);
+      uv += vec2(n1, n2) * u_texelSize * (3.0 * u_lineBoil * edge);
     }
 
     vec4 base = texture2D(u_tex, uv);
@@ -266,6 +275,27 @@ const POST_FRAG_SRC = `
       col.r += u_colorGrade.w * 0.09;
       col.b -= u_colorGrade.w * 0.09;
       col = clamp(col, 0.0, 1.0);
+    }
+
+    // 4b2) 90s Cel Shading Posterize (quantizes smooth digital gradients into crisp 2D cel bands)
+    if (u_fxExt3.y > 0.005 && outA > 0.02) {
+      float bands = mix(10.0, 4.0, clamp(u_fxExt3.y, 0.0, 1.0));
+      vec3 celCol = floor(col * bands + 0.35) / bands;
+      col = mix(col, clamp(celCol, 0.0, 1.0), u_fxExt3.y * 0.78);
+    }
+
+    // 4b3) Genga Pencil / Douga Contour Sketch (detects interior & outer ink contours with paper tooth)
+    if (u_fxExt3.x > 0.005 && baseA > 0.04) {
+      vec3 sL = texture2D(u_tex, uv - vec2(u_texelSize.x * 1.5, 0.0)).rgb;
+      vec3 sR = texture2D(u_tex, uv + vec2(u_texelSize.x * 1.5, 0.0)).rgb;
+      vec3 sU = texture2D(u_tex, uv + vec2(0.0, u_texelSize.y * 1.5)).rgb;
+      vec3 sD = texture2D(u_tex, uv - vec2(0.0, u_texelSize.y * 1.5)).rgb;
+      float gEdge = length(sR - sL) + length(sU - sD);
+      float pencil = smoothstep(0.16, 0.52, gEdge);
+      float tooth = 0.85 + 0.3 * fract(sin(dot(floor(uv / u_texelSize) * 0.7, vec2(12.9898, 78.233))) * 43758.5453);
+      vec3 paperTint = mix(col, vec3(0.96, 0.94, 0.90), u_fxExt3.x * 0.55);
+      vec3 graphite = vec3(0.14, 0.15, 0.20);
+      col = mix(paperTint, graphite, clamp(pencil * tooth * u_fxExt3.x * 1.35, 0.0, 0.92));
     }
 
     // 4c) Manga Halftone Screen Dots
@@ -758,6 +788,7 @@ export class Live2DWebGLRenderer {
   private postUBloom: WebGLUniformLocation | null;
   private postUFxExt1: WebGLUniformLocation | null;
   private postUFxExt2: WebGLUniformLocation | null;
+  private postUFxExt3: WebGLUniformLocation | null;
   private postUColorGrade: WebGLUniformLocation | null;
   private postUSmearVec: WebGLUniformLocation | null;
   private postQuadBuf: WebGLBuffer;
@@ -845,6 +876,7 @@ export class Live2DWebGLRenderer {
     this.postUBloom = gl.getUniformLocation(postProgram, 'u_bloom');
     this.postUFxExt1 = gl.getUniformLocation(postProgram, 'u_fxExt1');
     this.postUFxExt2 = gl.getUniformLocation(postProgram, 'u_fxExt2');
+    this.postUFxExt3 = gl.getUniformLocation(postProgram, 'u_fxExt3');
     this.postUColorGrade = gl.getUniformLocation(postProgram, 'u_colorGrade');
     this.postUSmearVec = gl.getUniformLocation(postProgram, 'u_smearVec');
 
@@ -1109,6 +1141,8 @@ export class Live2DWebGLRenderer {
     const effCelCrisp = Math.min(1, Math.max(0, postFx?.celCrisp ?? 0));
     const effGateWeave = Math.min(1, Math.max(0, postFx?.gateWeave ?? 0));
     const effSmear = Math.min(1, Math.max(0, postFx?.smearStrength ?? 0));
+    const effSketch = Math.min(1, Math.max(0, postFx?.sketchEdge ?? 0));
+    const effCelPosterize = Math.min(1, Math.max(0, postFx?.celPosterize ?? 0));
     const effExposure = postFx?.colorExposure ?? 0;
     const effContrast = postFx?.colorContrast ?? 1;
     const effSaturation = postFx?.colorSaturation ?? 1;
@@ -1132,6 +1166,8 @@ export class Live2DWebGLRenderer {
       effCelCrisp > 0.005 ||
       effGateWeave > 0.005 ||
       effSmear > 0.005 ||
+      effSketch > 0.005 ||
+      effCelPosterize > 0.005 ||
       hasColorGrade;
     const usePostFx = wantPostFx && this.ensurePostFbo(w, h);
     const ghosts = options.ghostPasses;
@@ -1200,6 +1236,7 @@ export class Live2DWebGLRenderer {
       gl.uniform1f(this.postUBloom, effBloom);
       gl.uniform4f(this.postUFxExt1, effDiffusion, effGrain, effSpeedlines, effVignette);
       gl.uniform4f(this.postUFxExt2, effHalftone, effCelCrisp, effGateWeave, effSmear);
+      gl.uniform2f(this.postUFxExt3, effSketch, effCelPosterize);
       gl.uniform4f(this.postUColorGrade, effExposure, effContrast, effSaturation, effTemp);
       const sv = options.smearVec;
       gl.uniform2f(this.postUSmearVec, sv ? sv[0] : 0, sv ? sv[1] : 0);

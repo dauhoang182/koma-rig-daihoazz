@@ -532,6 +532,49 @@ export class LiveSourceWatcher {
     }
   }
 
+  public async writePartPngToDisk(part: RigPart, blob: Blob): Promise<string | null> {
+    const target = this.options.target;
+    if (target.kind !== 'png-folder') return null;
+    const rawRel = (part.sourceLayerKey || `${part.name}.png`).replace(/\\/g, '/').replace(/^\/+/, '');
+    const segments = rawRel.split('/').filter(Boolean);
+    if (segments.length === 0) return null;
+
+    const dirAny = target.handle as unknown as {
+      requestPermission?: (opts: { mode: 'readwrite' }) => Promise<string>;
+      getDirectoryHandle?: (name: string, opts?: { create?: boolean }) => Promise<any>;
+      getFileHandle?: (name: string, opts?: { create?: boolean }) => Promise<any>;
+    };
+    if (typeof dirAny.requestPermission === 'function') {
+      const perm = await dirAny.requestPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') {
+        throw new Error('Trình duyệt từ chối quyền ghi vào thư mục PNG.');
+      }
+    }
+
+    const wasWatching = this.watching;
+    if (wasWatching) this.pause();
+    try {
+      let curDir: any = dirAny;
+      for (let i = 0; i < segments.length - 1; i++) {
+        if (typeof curDir.getDirectoryHandle !== 'function') return null;
+        curDir = await curDir.getDirectoryHandle(segments[i], { create: true });
+      }
+      const fileName = segments[segments.length - 1].endsWith('.png')
+        ? segments[segments.length - 1]
+        : `${segments[segments.length - 1]}.png`;
+      if (typeof curDir.getFileHandle !== 'function') return null;
+      const fh = await curDir.getFileHandle(fileName, { create: true });
+      const writable = await fh.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      // Refresh cached folder signatures so Live Watcher does not trigger a redundant self-reload
+      this.lastFolderSigs = await collectFolderSignatures(target.handle);
+      return fileName;
+    } finally {
+      if (wasWatching && !this.disposed) this.resume();
+    }
+  }
+
   private revokeModelBlobs(model: AvatarModel): void {
     if (model.sourceImageUrl.startsWith('blob:')) {
       try {

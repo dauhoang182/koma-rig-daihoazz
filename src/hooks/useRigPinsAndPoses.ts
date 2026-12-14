@@ -35,6 +35,7 @@ export interface UseRigPinsAndPosesOptions {
     opts?: { recordHistory?: boolean }
   ) => void;
   schedulePersistModelEdit: (updatedModel: AvatarModel) => void;
+  onBeforePinMutate?: (coalesceKey?: string) => void;
   showToast: (msg: string) => void;
   creatorOpen: boolean;
   settingsOpen: boolean;
@@ -57,6 +58,7 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
     setSelectedClipId,
     updateTimelineProject,
     schedulePersistModelEdit,
+    onBeforePinMutate,
     showToast,
     creatorOpen,
     settingsOpen,
@@ -71,6 +73,7 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
   // Custom Rig Pins CRUD (with pixel-accurate auto-binding to clicked part!)
   const handlePlaceRigPin = useCallback(
     (x: number, y: number, hitPart?: { id: string; name: string } | null) => {
+      onBeforePinMutate?.();
       const newPin: CustomRigPin = {
         id: uid('pin'),
         name: hitPart
@@ -99,6 +102,7 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
     },
     [
       modelRef,
+      onBeforePinMutate,
       schedulePersistModelEdit,
       setModel,
       setPlacingRigPin,
@@ -110,6 +114,7 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
 
   const handleUpdateRigPin = useCallback(
     (pinId: string, patch: Partial<CustomRigPin>) => {
+      onBeforePinMutate?.(`pin:${pinId}`);
       setModel((m) => {
         const next: AvatarModel = {
           ...m,
@@ -119,11 +124,12 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
         return next;
       });
     },
-    [schedulePersistModelEdit, setModel]
+    [onBeforePinMutate, schedulePersistModelEdit, setModel]
   );
 
   const handleDeleteRigPin = useCallback(
     (pinId: string) => {
+      onBeforePinMutate?.();
       setModel((m) => {
         const next: AvatarModel = {
           ...m,
@@ -134,7 +140,7 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
       });
       setSelectedPinId((curr) => (curr === pinId ? null : curr));
     },
-    [schedulePersistModelEdit, setModel, setSelectedPinId]
+    [onBeforePinMutate, schedulePersistModelEdit, setModel, setSelectedPinId]
   );
 
   const handleMirrorDuplicatePin = useCallback(
@@ -142,6 +148,7 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
       const curr = modelRef.current;
       const src = (curr.customPins || []).find((p) => p.id === pinId);
       if (!src) return;
+      onBeforePinMutate?.();
       const mirrored = mirrorCustomPin(src, curr.parts, curr.customPins || []);
       setModel((m) => {
         const next: AvatarModel = {
@@ -155,7 +162,7 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
       setShowRigPins(true);
       showToast(`Đã nhân bản đối xứng Pin "${mirrored.name}"`);
     },
-    [modelRef, schedulePersistModelEdit, setModel, setSelectedPinId, setShowRigPins, showToast]
+    [modelRef, onBeforePinMutate, schedulePersistModelEdit, setModel, setSelectedPinId, setShowRigPins, showToast]
   );
 
   const handleKeyPinToTimeline = useCallback(

@@ -17,6 +17,7 @@ import {
   Zap,
   FlipHorizontal2,
   KeyRound,
+  Crosshair,
 } from 'lucide-react';
 import type { CustomRigPin, RigPart, StageBackground, ViewerSettings } from '../types/rig';
 import {
@@ -161,6 +162,25 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">{renderPartsRail()}</div>
       ) : leftTab === 'pins' ? (
         <div className="flex-1 overflow-y-auto atelier-scroll p-2.5 space-y-2.5">
+          {/* Built-in 8 Landmark Calibration Pins (always available from start) */}
+          <div className="rounded-lg border border-[#E5E0D6] bg-white p-2 flex items-center justify-between gap-1.5">
+            <span className="text-[10.5px] font-semibold text-[#2A2825] truncate">
+              Khớp gốc (8 Pins)
+            </span>
+            <button
+              type="button"
+              onClick={() => onToggleSetting('editLandmarks')}
+              title="Bật để hiện toàn bộ 8 điểm Khớp gốc (Đầu, Mắt, Miệng, Tóc, Ngực) trên nhân vật"
+              className={`h-6 inline-flex items-center gap-1 rounded-md px-2 text-[10.5px] font-semibold transition cursor-pointer shrink-0 ${
+                settings.editLandmarks
+                  ? 'bg-[#E85D2A] text-white'
+                  : 'border border-[#DFD9CE] bg-[#FAF8F4] text-[#1A1917] hover:border-[#E85D2A]'
+              }`}
+            >
+              <Crosshair className="w-3 h-3 shrink-0" />
+              <span>{settings.editLandmarks ? 'Đang hiện' : 'Hiện 8 Pin'}</span>
+            </button>
+          </div>
           <div className="flex items-center gap-1.5">
             <Tip text="Bấm rồi click lên vị trí muốn rig trên nhân vật">
               <button
@@ -484,6 +504,8 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
                 { key: 'autoBreath' as const, label: 'Breath', tip: 'Hơi thở tự nhiên', icon: Activity, active: settings.autoBreath },
                 { key: 'dragFollow' as const, label: 'Mouse Gaze', tip: 'Mắt liếc theo chuột', icon: MousePointer2, active: settings.dragFollow },
                 { key: 'showMesh' as const, label: 'Mesh', tip: 'Hiện lưới tam giác WebGL', icon: Grid3X3, active: settings.showMesh },
+                { key: 'editLandmarks' as const, label: 'Khớp (Pins)', tip: 'Hiện 8 điểm Khớp căn chỉnh (Đầu, Mắt, Miệng, Tóc, Ngực)', icon: Crosshair, active: settings.editLandmarks },
+                { key: 'autoIdle' as const, label: 'Auto Idle', tip: 'Tự diễn chuyển động nền khi rảnh', icon: Sparkles, active: settings.autoIdle },
               ].map((item) => {
                 const Icon = item.icon;
                 return (
