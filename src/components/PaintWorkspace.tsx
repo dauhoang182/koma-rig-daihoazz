@@ -44,6 +44,7 @@ import {
   PaintStrokeEngine,
   cleanStrayAlpha,
   defringeCanvas,
+  getSafe2dContext,
   samplePixelColor,
   type CloneAnchor,
   type PaintBrushConfig,
@@ -75,6 +76,166 @@ export interface PaintWorkspaceProps {
 }
 
 type WorkspaceTool = PaintToolId | 'move';
+
+type SizedToolId = 'brush' | 'eraser' | 'clone' | 'smudge';
+
+type EyedropperSampleRadius = 0 | 1 | 2;
+
+interface ToolStrokeSettings {
+  size: number;
+  opacity: number;
+  flow: number;
+  hardness: number;
+  stabilizer: number;
+  spacing: number;
+  pressureSize: boolean;
+  pressureOpacity: boolean;
+}
+
+type PerToolSettingsMap = Record<SizedToolId, ToolStrokeSettings>;
+
+const TOOL_SETTINGS_STORAGE_KEY = 'komarig_paint_tool_settings_v2';
+
+const DEFAULT_TOOL_SETTINGS: PerToolSettingsMap = {
+  brush: {
+    size: 18,
+    opacity: 100,
+    flow: 100,
+    hardness: 85,
+    stabilizer: 30,
+    spacing: 14,
+    pressureSize: true,
+    pressureOpacity: false,
+  },
+  eraser: {
+    size: 34,
+    opacity: 100,
+    flow: 100,
+    hardness: 75,
+    stabilizer: 15,
+    spacing: 14,
+    pressureSize: true,
+    pressureOpacity: false,
+  },
+  clone: {
+    size: 28,
+    opacity: 100,
+    flow: 100,
+    hardness: 65,
+    stabilizer: 10,
+    spacing: 14,
+    pressureSize: false,
+    pressureOpacity: false,
+  },
+  smudge: {
+    size: 26,
+    opacity: 70,
+    flow: 100,
+    hardness: 40,
+    stabilizer: 20,
+    spacing: 12,
+    pressureSize: true,
+    pressureOpacity: false,
+  },
+};
+
+function isSizedTool(t: WorkspaceTool): t is SizedToolId {
+  return t === 'brush' || t === 'eraser' || t === 'clone' || t === 'smudge';
+}
+
+function clampNum(v: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof v === 'number' ? v : Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function loadStoredToolSettings(): PerToolSettingsMap {
+  const base: PerToolSettingsMap = {
+    brush: { ...DEFAULT_TOOL_SETTINGS.brush },
+    eraser: { ...DEFAULT_TOOL_SETTINGS.eraser },
+    clone: { ...DEFAULT_TOOL_SETTINGS.clone },
+    smudge: { ...DEFAULT_TOOL_SETTINGS.smudge },
+  };
+  if (typeof window === 'undefined') return base;
+  try {
+    const raw = window.localStorage.getItem(TOOL_SETTINGS_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<Record<SizedToolId, Partial<ToolStrokeSettings>>>;
+    for (const id of ['brush', 'eraser', 'clone', 'smudge'] as SizedToolId[]) {
+      const p = parsed?.[id];
+      if (!p || typeof p !== 'object') continue;
+      const d = DEFAULT_TOOL_SETTINGS[id];
+      base[id] = {
+        size: clampNum(p.size, 1, 200, d.size),
+        opacity: clampNum(p.opacity, 1, 100, d.opacity),
+        flow: clampNum(p.flow, 10, 100, d.flow),
+        hardness: clampNum(p.hardness, 0, 100, d.hardness),
+        stabilizer: clampNum(p.stabilizer, 0, 100, d.stabilizer),
+        spacing: clampNum(p.spacing, 5, 60, d.spacing),
+        pressureSize: typeof p.pressureSize === 'boolean' ? p.pressureSize : d.pressureSize,
+        pressureOpacity:
+          typeof p.pressureOpacity === 'boolean' ? p.pressureOpacity : d.pressureOpacity,
+      };
+    }
+  } catch {
+    // ignore storage errors in private/restricted browsers
+  }
+  return base;
+}
+
+function stepToolSize(current: number, dir: 1 | -1): number {
+  const step =
+    dir > 0
+      ? current < 10
+        ? 1
+        : current < 30
+          ? 2
+          : current < 80
+            ? 5
+            : 10
+      : current <= 10
+        ? 1
+        : current <= 30
+          ? 2
+          : current <= 80
+            ? 5
+            : 10;
+  return Math.max(1, Math.min(200, current + dir * step));
+}
+
+function safeSetPointerCapture(el: HTMLCanvasElement, pointerId: number): void {
+  try {
+    el.setPointerCapture(pointerId);
+  } catch {
+    // ignore unsupported/synthetic pointer events
+  }
+}
+
+function safeGetCoalescedEvents(ev: PointerEvent): PointerEvent[] {
+  try {
+    if (typeof ev.getCoalescedEvents === 'function') {
+      const list = ev.getCoalescedEvents();
+      if (list && list.length > 0) return list;
+    }
+  } catch {
+    // ignore browser restrictions on coalesced events
+  }
+  return [ev];
+}
+
+function normalizeHexColor(input: string): string | null {
+  const clean = input.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    const r = clean[0] + clean[0];
+    const g = clean[1] + clean[1];
+    const b = clean[2] + clean[2];
+    return `#${(r + g + b).toUpperCase()}`;
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return `#${clean.toUpperCase()}`;
+  }
+  return null;
+}
 
 type ViewportBgMode = 'checker' | 'dark' | 'light';
 
@@ -273,16 +434,15 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     position: 'before' | 'after';
   } | null>(null);
   const [partTransform, setPartTransform] = useState<PartTransformState>(DEFAULT_PART_TRANSFORM);
-  const [brushSize, setBrushSize] = useState<number>(22);
-  const [opacity, setOpacity] = useState<number>(100);
-  const [hardness, setHardness] = useState<number>(80);
-  const [stabilizer, setStabilizer] = useState<number>(30);
+  const [toolSettings, setToolSettings] = useState<PerToolSettingsMap>(loadStoredToolSettings);
+  const [fillOpacity, setFillOpacity] = useState<number>(100);
   const [fillTolerance, setFillTolerance] = useState<number>(28);
   const [fillExpand, setFillExpand] = useState<number>(1);
-  const [sampleSource, setSampleSource] = useState<PaintSampleSource>('part');
+  const [sampleSource, setSampleSource] = useState<PaintSampleSource>('composite');
+  const [eyedropperRadius, setEyedropperRadius] = useState<EyedropperSampleRadius>(0);
   const [alphaLock, setAlphaLock] = useState<boolean>(false);
-  const [pressureEnabled, setPressureEnabled] = useState<boolean>(true);
   const [color, setColor] = useState<string>('#1A1917');
+  const [hexInput, setHexInput] = useState<string>('#1A1917');
   const [recentColors, setRecentColors] = useState<string[]>(DEFAULT_SWATCHES);
   const [cloneAnchor, setCloneAnchor] = useState<CloneAnchor>(null);
 
@@ -321,12 +481,16 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
   const belowRefCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const aboveRefCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const compositeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const visualSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cloneSnapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const alphaMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const checkerPatternRef = useRef<CanvasPattern | null>(null);
 
   const viewRef = useRef<ViewTransform>({ zoom: 1, panX: 0, panY: 0, flippedH: false });
   const spacePressedRef = useRef<boolean>(false);
+  const altPressedRef = useRef<boolean>(false);
+  const eyedropperDownScreenRef = useRef<{ sx: number; sy: number } | null>(null);
+  const eyedropperPreviewRef = useRef<{ hex: string; sx: number; sy: number } | null>(null);
   const isPanningRef = useRef<boolean>(false);
   const panStartRef = useRef<{ clientX: number; clientY: number; panX: number; panY: number }>({
     clientX: 0,
@@ -371,15 +535,13 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
   // Latest state refs for event handlers / keyboard shortcuts
   const latestStateRef = useRef({
     tool,
-    brushSize,
-    opacity,
-    hardness,
-    stabilizer,
+    toolSettings,
+    fillOpacity,
     fillTolerance,
     fillExpand,
     sampleSource,
+    eyedropperRadius,
     alphaLock,
-    pressureEnabled,
     color,
     cloneAnchor,
     bgMode,
@@ -392,15 +554,13 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
   });
   latestStateRef.current = {
     tool,
-    brushSize,
-    opacity,
-    hardness,
-    stabilizer,
+    toolSettings,
+    fillOpacity,
     fillTolerance,
     fillExpand,
     sampleSource,
+    eyedropperRadius,
     alphaLock,
-    pressureEnabled,
     color,
     cloneAnchor,
     bgMode,
@@ -411,6 +571,14 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     isDirty,
     activePart,
   };
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TOOL_SETTINGS_STORAGE_KEY, JSON.stringify(toolSettings));
+    } catch {
+      // ignore storage errors
+    }
+  }, [toolSettings]);
 
   const flashHint = useCallback((msg: string) => {
     setStatusHint(msg);
@@ -424,25 +592,72 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
   }, []);
 
   const pushRecentColor = useCallback((hex: string) => {
-    const normalized = hex.toUpperCase();
+    const normalized = normalizeHexColor(hex);
+    if (!normalized) return;
+    latestStateRef.current.color = normalized;
     setColor(normalized);
+    setHexInput(normalized);
     setRecentColors((prev) => {
       const next = [normalized, ...prev.filter((c) => c.toUpperCase() !== normalized)];
       return next.slice(0, 8);
     });
   }, []);
 
-  const buildBrushConfig = useCallback((): PaintBrushConfig => {
+  const updateToolSetting = useCallback(
+    <K extends keyof ToolStrokeSettings>(
+      targetTool: SizedToolId,
+      key: K,
+      value: ToolStrokeSettings[K]
+    ) => {
+      setToolSettings((prev) => {
+        const next: PerToolSettingsMap = {
+          ...prev,
+          [targetTool]: {
+            ...prev[targetTool],
+            [key]: value,
+          },
+        };
+        latestStateRef.current.toolSettings = next;
+        return next;
+      });
+    },
+    []
+  );
+
+  const resetToolSettings = useCallback(
+    (targetTool: SizedToolId) => {
+      setToolSettings((prev) => {
+        const next: PerToolSettingsMap = {
+          ...prev,
+          [targetTool]: { ...DEFAULT_TOOL_SETTINGS[targetTool] },
+        };
+        latestStateRef.current.toolSettings = next;
+        return next;
+      });
+      const label =
+        TOOL_ITEMS.find((t) => t.id === targetTool)?.shortLabel ??
+        TOOL_ITEMS.find((t) => t.id === targetTool)?.label ??
+        targetTool;
+      flashHint(`Đã đặt lại thông số ${label}`);
+    },
+    [flashHint]
+  );
+
+  const buildBrushConfig = useCallback((forTool?: WorkspaceTool): PaintBrushConfig => {
     const s = latestStateRef.current;
+    const t = forTool ?? s.tool;
+    const sizedId: SizedToolId = isSizedTool(t) ? t : 'brush';
+    const ts = s.toolSettings[sizedId];
     return {
-      size: s.brushSize,
-      opacity: s.opacity / 100,
-      flow: 1,
-      hardness: s.hardness / 100,
-      stabilizer: s.stabilizer / 10,
-      alphaLock: s.alphaLock,
-      pressureSize: s.pressureEnabled,
-      pressureOpacity: s.pressureEnabled,
+      size: ts.size,
+      opacity: (t === 'fill' ? s.fillOpacity : ts.opacity) / 100,
+      flow: ts.flow / 100,
+      hardness: ts.hardness / 100,
+      stabilizer: ts.stabilizer / 10,
+      spacing: ts.spacing / 100,
+      alphaLock: t === 'eraser' ? false : s.alphaLock,
+      pressureSize: ts.pressureSize,
+      pressureOpacity: ts.pressureOpacity,
       fillTolerance: s.fillTolerance,
       fillExpand: s.fillExpand,
       sampleSource: s.sampleSource,
@@ -487,7 +702,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
       comp = createSizedCanvas(w, h);
       compositeCanvasRef.current = comp;
     }
-    const ctx = comp.getContext('2d', { willReadFrequently: true });
+    const ctx = getSafe2dContext(comp, true);
     if (!ctx) return;
     ctx.clearRect(0, 0, w, h);
     if (belowRefCanvasRef.current) {
@@ -520,7 +735,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
       canvas.height = targetH;
     }
 
-    const ctx = canvas.getContext('2d');
+    const ctx = getSafe2dContext(canvas, false);
     if (!ctx) return;
 
     const { zoom, panX, panY, flippedH } = viewRef.current;
@@ -530,9 +745,11 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
       showGhostRef: curGhost,
       refOpacity: curRefOp,
       tool: curTool,
-      brushSize: curBrushSize,
+      toolSettings: curToolSettings,
+      color: curColor,
       cloneAnchor: curCloneAnchor,
     } = latestStateRef.current;
+    const curBrushSize = isSizedTool(curTool) ? curToolSettings[curTool].size : 18;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -732,16 +949,81 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
       ctx.restore();
     }
 
-    // Screen-space circular Brush cursor
+    // Screen-space circular Brush cursor / Eyedropper Loupe
     const cursor = cursorScreenRef.current;
     if (cursor.inside && !isPanningRef.current && !spacePressedRef.current && curTool !== 'move') {
-      const isBrushLike =
-        curTool === 'brush' ||
-        curTool === 'eraser' ||
-        curTool === 'clone' ||
-        curTool === 'smudge';
+      const isAltEyedrop = altPressedRef.current && curTool !== 'clone';
+      const showEyedropperLoupe = curTool === 'eyedropper' || isAltEyedrop;
+      const isBrushLike = !showEyedropperLoupe && isSizedTool(curTool);
       ctx.save();
-      if (isBrushLike) {
+      if (showEyedropperLoupe) {
+        const preview = eyedropperPreviewRef.current;
+        const sampledHex = preview?.hex ?? null;
+
+        // Crosshair
+        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(cursor.x - 8, cursor.y);
+        ctx.lineTo(cursor.x - 2, cursor.y);
+        ctx.moveTo(cursor.x + 2, cursor.y);
+        ctx.lineTo(cursor.x + 8, cursor.y);
+        ctx.moveTo(cursor.x, cursor.y - 8);
+        ctx.lineTo(cursor.x, cursor.y - 2);
+        ctx.moveTo(cursor.x, cursor.y + 2);
+        ctx.lineTo(cursor.x, cursor.y + 8);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cursor.x - 8, cursor.y);
+        ctx.lineTo(cursor.x - 2, cursor.y);
+        ctx.moveTo(cursor.x + 2, cursor.y);
+        ctx.lineTo(cursor.x + 8, cursor.y);
+        ctx.moveTo(cursor.x, cursor.y - 8);
+        ctx.lineTo(cursor.x, cursor.y - 2);
+        ctx.moveTo(cursor.x, cursor.y + 2);
+        ctx.lineTo(cursor.x, cursor.y + 8);
+        ctx.stroke();
+
+        // Color comparison ring (top = sampled, bottom = current color)
+        if (sampledHex) {
+          const ringR = 22;
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.arc(cursor.x, cursor.y, ringR, Math.PI, Math.PI * 2);
+          ctx.strokeStyle = sampledHex;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(cursor.x, cursor.y, ringR, 0, Math.PI);
+          ctx.strokeStyle = curColor;
+          ctx.stroke();
+
+          ctx.lineWidth = 1.25;
+          ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+          ctx.beginPath();
+          ctx.arc(cursor.x, cursor.y, ringR + 3, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(cursor.x, cursor.y, ringR - 3, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Compact #HEX pill below ring
+          const label = sampledHex.toUpperCase();
+          ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+          const tw = ctx.measureText(label).width;
+          const pillW = tw + 10;
+          const pillH = 16;
+          const pillX = Math.max(4, Math.min(cssW - pillW - 4, cursor.x - pillW / 2));
+          const pillY = Math.min(cssH - pillH - 4, cursor.y + ringR + 7);
+          ctx.fillStyle = 'rgba(17, 20, 26, 0.88)';
+          ctx.fillRect(pillX, pillY, pillW, pillH);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillText(label, pillX + 5, pillY + 11.5);
+        }
+      } else if (isBrushLike) {
         const radius = Math.max(2, (curBrushSize * zoom) / 2);
         ctx.strokeStyle = 'rgba(0,0,0,0.65)';
         ctx.lineWidth = 2;
@@ -841,8 +1123,8 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     const buildRefs = async () => {
       const belowCanvas = createSizedCanvas(w, h);
       const aboveCanvas = createSizedCanvas(w, h);
-      const bCtx = belowCanvas.getContext('2d');
-      const aCtx = aboveCanvas.getContext('2d');
+      const bCtx = getSafe2dContext(belowCanvas, false);
+      const aCtx = getSafe2dContext(aboveCanvas, false);
       if (!bCtx || !aCtx) return;
 
       const ascParts = [...model.parts].sort((a, b) => a.zIndex - b.zIndex);
@@ -971,7 +1253,17 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
   // Redraw when visual overlay states change
   useEffect(() => {
     scheduleDraw();
-  }, [bgMode, showAlphaMask, showGhostRef, refOpacity, tool, brushSize, cloneAnchor, scheduleDraw]);
+  }, [
+    bgMode,
+    showAlphaMask,
+    showGhostRef,
+    refOpacity,
+    tool,
+    toolSettings,
+    color,
+    cloneAnchor,
+    scheduleDraw,
+  ]);
 
   // Cleanup on unmount (reset refs for React 18 StrictMode double-mount safety!)
   useEffect(() => {
@@ -1434,17 +1726,19 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     [activePartIndex, requestSwitchPart, sortedParts]
   );
 
-  // Convert client coordinates -> canvas pixel coordinates
+  // Convert client coordinates -> canvas pixel coordinates (exact match with drawViewportNow)
   const clientToCanvas = useCallback(
     (clientX: number, clientY: number): { x: number; y: number; sx: number; sy: number } => {
       const wrap = viewportWrapRef.current;
       if (!wrap) return { x: 0, y: 0, sx: 0, sy: 0 };
       const rect = wrap.getBoundingClientRect();
+      const cssW = Math.max(1, Math.floor(rect.width));
+      const cssH = Math.max(1, Math.floor(rect.height));
       const sx = clientX - rect.left;
       const sy = clientY - rect.top;
       const { zoom, panX, panY, flippedH } = viewRef.current;
-      const dx = sx - (rect.width / 2 + panX);
-      const dy = sy - (rect.height / 2 + panY);
+      const dx = sx - (cssW / 2 + panX);
+      const dy = sy - (cssH / 2 + panY);
       const cx = (flippedH ? -dx : dx) / zoom + model.width / 2;
       const cy = dy / zoom + model.height / 2;
       return { x: cx, y: cy, sx, sy };
@@ -1452,24 +1746,139 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     [model.height, model.width]
   );
 
-  const pickColorAt = useCallback(
-    (cx: number, cy: number) => {
+  const sampleColorAt = useCallback(
+    (cx: number, cy: number): { hex: string; fallbackFromComposite?: boolean } | null => {
       const s = latestStateRef.current;
-      const sourceCanvas =
-        s.sampleSource === 'composite' && compositeCanvasRef.current
-          ? compositeCanvasRef.current
-          : strokeEngineRef.current?.canvas;
-      if (!sourceCanvas) return;
-      const sampled = samplePixelColor(sourceCanvas, cx, cy);
-      if (sampled) {
-        pushRecentColor(sampled);
-        flashHint(`Đã chấm màu ${sampled.toUpperCase()}`);
+      const partCanvas = strokeEngineRef.current?.canvas ?? null;
+      const compCanvas = compositeCanvasRef.current;
+      const radius = s.eyedropperRadius;
+      const px = Math.floor(cx);
+      const py = Math.floor(cy);
+      if (
+        !Number.isFinite(px) ||
+        !Number.isFinite(py) ||
+        px < 0 ||
+        py < 0 ||
+        px >= model.width ||
+        py >= model.height
+      ) {
+        return null;
       }
+
+      // Visual mode: composite exact viewport stack (bg + belowRef@refOpacity + part + aboveRef@refOpacity)
+      if (s.sampleSource === 'visual') {
+        const patchSize = radius * 2 + 1;
+        let scratch = visualSampleCanvasRef.current;
+        if (!scratch || scratch.width !== patchSize || scratch.height !== patchSize) {
+          scratch = createSizedCanvas(patchSize, patchSize);
+          visualSampleCanvasRef.current = scratch;
+        }
+        const vctx = getSafe2dContext(scratch, true);
+        if (vctx) {
+          const sx0 = px - radius;
+          const sy0 = py - radius;
+          vctx.save();
+          vctx.globalCompositeOperation = 'source-over';
+          vctx.globalAlpha = 1;
+          if (s.bgMode === 'dark') {
+            vctx.fillStyle = '#171B24';
+            vctx.fillRect(0, 0, patchSize, patchSize);
+          } else if (s.bgMode === 'light') {
+            vctx.fillStyle = '#FFFFFF';
+            vctx.fillRect(0, 0, patchSize, patchSize);
+          } else {
+            // Exact checker tile alignment
+            for (let oy = 0; oy < patchSize; oy++) {
+              for (let ox = 0; ox < patchSize; ox++) {
+                const gx = Math.floor((sx0 + ox) / 16);
+                const gy = Math.floor((sy0 + oy) / 16);
+                vctx.fillStyle = ((gx + gy) & 1) === 0 ? '#EAE6DD' : '#D5CFC3';
+                vctx.fillRect(ox, oy, 1, 1);
+              }
+            }
+          }
+
+          const drawPatch = (src: HTMLCanvasElement | null, alpha: number) => {
+            if (!src || alpha <= 0) return;
+            vctx.save();
+            vctx.globalAlpha = alpha;
+            vctx.drawImage(src, -sx0, -sy0);
+            vctx.restore();
+          };
+
+          const refAlpha = s.showGhostRef ? s.refOpacity / 100 : 0;
+          drawPatch(belowRefCanvasRef.current, refAlpha);
+          drawPatch(partCanvas, 1);
+          drawPatch(aboveRefCanvasRef.current, refAlpha);
+          vctx.restore();
+
+          const sampled = samplePixelColor(scratch, radius, radius, { radius, minAlpha: 1 });
+          if (sampled) return { hex: sampled };
+        }
+      }
+
+      if (s.sampleSource === 'composite') {
+        const target = s.showGhostRef && compCanvas ? compCanvas : partCanvas;
+        if (!target) return null;
+        const sampled = samplePixelColor(target, cx, cy, { radius, minAlpha: 16 });
+        if (sampled) return { hex: sampled };
+        // Fallback to exact pixel if very faint stroke
+        const faint = samplePixelColor(target, cx, cy, { radius, minAlpha: 1 });
+        return faint ? { hex: faint } : null;
+      }
+
+      // 'part' mode: sample active part first (ignoring stray alpha < 16); fallback to composite if transparent
+      if (partCanvas) {
+        const sampledPart = samplePixelColor(partCanvas, cx, cy, { radius, minAlpha: 16 });
+        if (sampledPart) return { hex: sampledPart };
+      }
+      if (s.showGhostRef && compCanvas) {
+        const sampledComp = samplePixelColor(compCanvas, cx, cy, { radius, minAlpha: 16 });
+        if (sampledComp) return { hex: sampledComp, fallbackFromComposite: true };
+      }
+      return null;
     },
-    [flashHint, pushRecentColor]
+    [model.height, model.width]
   );
 
-  // Wheel cursor-anchored zoom (non-passive listener)
+  const pickColorAt = useCallback(
+    (cx: number, cy: number): string | null => {
+      const result = sampleColorAt(cx, cy);
+      if (result) {
+        pushRecentColor(result.hex);
+        flashHint(
+          result.fallbackFromComposite
+            ? `Đã chấm màu ${result.hex.toUpperCase()} (từ lớp khác)`
+            : `Đã chấm màu ${result.hex.toUpperCase()}`
+        );
+        return result.hex;
+      }
+      return null;
+    },
+    [flashHint, pushRecentColor, sampleColorAt]
+  );
+
+  const adjustActiveToolSize = useCallback(
+    (dir: 1 | -1, showToast = true) => {
+      const curTool = latestStateRef.current.tool;
+      if (!isSizedTool(curTool)) return;
+      const curSize = latestStateRef.current.toolSettings[curTool].size;
+      const nextSize = stepToolSize(curSize, dir);
+      if (nextSize === curSize) return;
+      updateToolSetting(curTool, 'size', nextSize);
+      scheduleDraw();
+      if (showToast) {
+        const label =
+          TOOL_ITEMS.find((t) => t.id === curTool)?.shortLabel ??
+          TOOL_ITEMS.find((t) => t.id === curTool)?.label ??
+          curTool;
+        flashHint(`Cỡ ${label}: ${nextSize}px`);
+      }
+    },
+    [flashHint, scheduleDraw, updateToolSetting]
+  );
+
+  // Wheel: Shift+Wheel adjusts active tool size; normal Wheel zooms cursor-anchored (non-passive)
   useEffect(() => {
     const wrap = viewportWrapRef.current;
     if (!wrap) return;
@@ -1481,21 +1890,33 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
         return;
       }
       e.preventDefault();
+
+      // Shift + Wheel -> adjust size for any tool that has size
+      if (e.shiftKey) {
+        const rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        if (rawDelta !== 0) {
+          adjustActiveToolSize(rawDelta < 0 ? 1 : -1, true);
+        }
+        return;
+      }
+
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
       const rect = wrap.getBoundingClientRect();
+      const cssW = Math.max(1, Math.floor(rect.width));
+      const cssH = Math.max(1, Math.floor(rect.height));
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       setViewTransform((prev) => {
         const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prev.zoom * factor));
-        const dx = sx - (rect.width / 2 + prev.panX);
-        const dy = sy - (rect.height / 2 + prev.panY);
+        const dx = sx - (cssW / 2 + prev.panX);
+        const dy = sy - (cssH / 2 + prev.panY);
         const cx = (prev.flippedH ? -dx : dx) / prev.zoom + model.width / 2;
         const cy = dy / prev.zoom + model.height / 2;
         const nextPanX =
           sx -
-          rect.width / 2 -
+          cssW / 2 -
           (prev.flippedH ? -(cx - model.width / 2) : cx - model.width / 2) * nextZoom;
-        const nextPanY = sy - rect.height / 2 - (cy - model.height / 2) * nextZoom;
+        const nextPanY = sy - cssH / 2 - (cy - model.height / 2) * nextZoom;
         return {
           ...prev,
           zoom: nextZoom,
@@ -1506,7 +1927,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     };
     wrap.addEventListener('wheel', onWheel, { passive: false });
     return () => wrap.removeEventListener('wheel', onWheel);
-  }, [model.height, model.width, setViewTransform]);
+  }, [adjustActiveToolSize, model.height, model.width, setViewTransform]);
 
   // Scoped keyboard shortcuts
   useEffect(() => {
@@ -1533,6 +1954,14 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
       if (mod && e.key === 'Enter') {
         e.preventDefault();
         void applyToRig(false);
+        return;
+      }
+
+      if (e.key === 'Alt') {
+        if (!altPressedRef.current) {
+          altPressedRef.current = true;
+          scheduleDraw();
+        }
         return;
       }
 
@@ -1619,10 +2048,10 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
           fitView();
           break;
         case '[':
-          setBrushSize((s) => Math.max(1, s - (s > 30 ? 5 : 2)));
+          adjustActiveToolSize(-1, false);
           break;
         case ']':
-          setBrushSize((s) => Math.min(200, s + (s >= 30 ? 5 : 2)));
+          adjustActiveToolSize(1, false);
           break;
         default:
           break;
@@ -1635,15 +2064,34 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
         setSpacePressed(false);
         scheduleDraw();
       }
+      if (e.key === 'Alt') {
+        altPressedRef.current = false;
+        eyedropperPreviewRef.current = null;
+        scheduleDraw();
+      }
+    };
+
+    const onWindowBlur = () => {
+      if (spacePressedRef.current) {
+        spacePressedRef.current = false;
+        setSpacePressed(false);
+      }
+      altPressedRef.current = false;
+      isPanningRef.current = false;
+      eyedropperPreviewRef.current = null;
+      scheduleDraw();
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [
+    adjustActiveToolSize,
     applyLivePartTransform,
     applyToRig,
     cancelMoveTransform,
@@ -1658,7 +2106,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
 
   const getCloneSourceCanvas = useCallback((): HTMLCanvasElement | null => {
     const s = latestStateRef.current;
-    if (s.sampleSource === 'composite') {
+    if (s.sampleSource === 'composite' || s.sampleSource === 'visual') {
       return compositeCanvasRef.current;
     }
     return cloneSnapshotCanvasRef.current ?? strokeEngineRef.current?.canvas ?? null;
@@ -1684,7 +2132,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
         panX: viewRef.current.panX,
         panY: viewRef.current.panY,
       };
-      canvas.setPointerCapture(e.pointerId);
+      safeSetPointerCapture(canvas, e.pointerId);
       scheduleDraw();
       return;
     }
@@ -1698,7 +2146,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
       ensureTransformSession();
       isDraggingMoveRef.current = true;
       activePointerIdRef.current = e.pointerId;
-      canvas.setPointerCapture(e.pointerId);
+      safeSetPointerCapture(canvas, e.pointerId);
       moveDragStartRef.current = {
         startX: cx,
         startY: cy,
@@ -1708,7 +2156,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
       return;
     }
 
-    // Alt + Click: set Clone Stamp anchor OR Eyedrop color
+    // Alt + Click: set Clone Stamp anchor OR Eyedrop color (and always return to regular Brush)
     if (e.altKey) {
       e.preventDefault();
       if (s.tool === 'clone') {
@@ -1717,7 +2165,13 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
         cloneDragDeltaRef.current = null;
         flashHint(`Điểm lấy mẫu Clone: (${anchor.x}, ${anchor.y})`);
       } else {
-        pickColorAt(cx, cy);
+        const picked = pickColorAt(cx, cy);
+        if (picked) {
+          eyedropperPreviewRef.current = null;
+          if (s.tool !== 'brush') {
+            selectTool('brush');
+          }
+        }
       }
       return;
     }
@@ -1726,8 +2180,11 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     if (s.tool === 'eyedropper') {
       isStrokingRef.current = true;
       activePointerIdRef.current = e.pointerId;
-      canvas.setPointerCapture(e.pointerId);
-      pickColorAt(cx, cy);
+      eyedropperDownScreenRef.current = { sx, sy };
+      safeSetPointerCapture(canvas, e.pointerId);
+      const picked = pickColorAt(cx, cy);
+      eyedropperPreviewRef.current = picked ? { hex: picked, sx, sy } : null;
+      scheduleDraw();
       return;
     }
 
@@ -1751,8 +2208,11 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
       }
     }
 
-    const pressure = s.pressureEnabled && e.pointerType === 'pen' ? e.pressure || 0.5 : 1;
-    const cfg = buildBrushConfig();
+    const cfg = buildBrushConfig(s.tool);
+    const pressure =
+      (cfg.pressureSize || cfg.pressureOpacity) && e.pointerType === 'pen'
+        ? e.pressure || 0.5
+        : 1;
     const cloneSource = getCloneSourceCanvas();
 
     if (s.tool === 'fill') {
@@ -1769,7 +2229,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
 
     isStrokingRef.current = true;
     activePointerIdRef.current = e.pointerId;
-    canvas.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(canvas, e.pointerId);
     currentStrokeLastPtRef.current = { x: cx, y: cy };
 
     const isBrushLike =
@@ -1843,14 +2303,27 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
       return;
     }
 
+    const s = latestStateRef.current;
+    altPressedRef.current = e.altKey;
+
     if (!isStrokingRef.current || activePointerIdRef.current !== e.pointerId) {
+      if (s.tool === 'eyedropper' || (e.altKey && s.tool !== 'clone' && s.tool !== 'move')) {
+        const preview = sampleColorAt(cx, cy);
+        eyedropperPreviewRef.current = preview ? { hex: preview.hex, sx, sy } : null;
+      } else {
+        eyedropperPreviewRef.current = null;
+      }
       scheduleDraw();
       return;
     }
 
-    const s = latestStateRef.current;
     if (s.tool === 'eyedropper') {
-      pickColorAt(cx, cy);
+      const down = eyedropperDownScreenRef.current;
+      // Ignore <= 2px micro-jitter on click release so exact clicked pixel is preserved
+      if (!down || Math.hypot(sx - down.sx, sy - down.sy) > 2) {
+        const picked = pickColorAt(cx, cy);
+        eyedropperPreviewRef.current = picked ? { hex: picked, sx, sy } : null;
+      }
       scheduleDraw();
       return;
     }
@@ -1859,14 +2332,16 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     const engine = strokeEngineRef.current;
     if (!engine) return;
 
-    const cfg = buildBrushConfig();
+    const cfg = buildBrushConfig(s.tool);
     const cloneSource = getCloneSourceCanvas();
-    const coalesced = e.nativeEvent.getCoalescedEvents?.();
-    const events = coalesced && coalesced.length > 0 ? coalesced : [e.nativeEvent];
+    const events = safeGetCoalescedEvents(e.nativeEvent);
 
     for (const ev of events) {
       const pt = clientToCanvas(ev.clientX, ev.clientY);
-      const pressure = s.pressureEnabled && ev.pointerType === 'pen' ? ev.pressure || 0.5 : 1;
+      const pressure =
+        (cfg.pressureSize || cfg.pressureOpacity) && ev.pointerType === 'pen'
+          ? ev.pressure || 0.5
+          : 1;
       engine.continueStroke(
         { x: pt.x, y: pt.y, pressure },
         s.tool,
@@ -1919,7 +2394,16 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     cloneDragDeltaRef.current = null;
 
     const s = latestStateRef.current;
-    if (s.tool === 'eyedropper' || s.tool === 'move') {
+    eyedropperDownScreenRef.current = null;
+    if (s.tool === 'eyedropper') {
+      currentStrokeLastPtRef.current = null;
+      eyedropperPreviewRef.current = null;
+      // Always return to regular Brush after sampling color
+      selectTool('brush');
+      scheduleDraw();
+      return;
+    }
+    if (s.tool === 'move') {
       currentStrokeLastPtRef.current = null;
       return;
     }
@@ -1940,16 +2424,14 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
     }
   };
 
-  const isBrushLikeTool =
-    tool === 'brush' || tool === 'eraser' || tool === 'clone' || tool === 'smudge';
+  const isBrushLikeTool = isSizedTool(tool);
+  const activeSizedSettings = isSizedTool(tool) ? toolSettings[tool] : null;
 
   const cursorClass = spacePressed
     ? 'cursor-grab'
     : tool === 'move'
       ? 'cursor-move'
-      : tool === 'eyedropper'
-        ? 'cursor-crosshair'
-        : 'cursor-none';
+      : 'cursor-none';
 
   return (
     <div className="flex w-full h-full min-h-0 overflow-hidden bg-[#F5F2EB] text-[#1A1917] select-none">
@@ -2353,6 +2835,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
             onPointerCancel={finishPointerStroke}
             onPointerLeave={() => {
               cursorScreenRef.current.inside = false;
+              eyedropperPreviewRef.current = null;
               scheduleDraw();
             }}
             onContextMenu={(e) => e.preventDefault()}
@@ -2425,7 +2908,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
             <span className="tabular-nums">
               {model.width}×{model.height}
             </span>
-            <span>· Space+Kéo để di chuyển</span>
+            <span>· Space+Kéo: Di chuyển · Shift+Cuộn: Cỡ nét</span>
             {tool === 'clone' && (
               <span className="text-[#254EDB] font-medium">
                 {cloneAnchor ? `· Mẫu (${cloneAnchor.x}, ${cloneAnchor.y})` : '· Alt+Click lấy mẫu'}
@@ -2530,14 +3013,36 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
           <section className="rounded-xl bg-white border border-[#E4DFD5] p-2.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-[#1A1917]">
-                Thiết lập công cụ
+                {tool === 'brush'
+                  ? 'Cài đặt Bút vẽ'
+                  : tool === 'eraser'
+                    ? 'Cài đặt Tẩy'
+                    : tool === 'clone'
+                      ? 'Cài đặt Clone Stamp'
+                      : tool === 'smudge'
+                        ? 'Cài đặt Làm mịn'
+                        : tool === 'eyedropper'
+                          ? 'Cài đặt Ống hút màu'
+                          : 'Thiết lập công cụ'}
               </span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F5F2EB] text-[#7A746C] font-medium truncate">
-                {(() => {
-                  const item = TOOL_ITEMS.find((t) => t.id === tool);
-                  return item?.shortLabel ?? item?.label;
-                })()}
-              </span>
+              <div className="flex items-center gap-1 min-w-0">
+                {isSizedTool(tool) && (
+                  <button
+                    type="button"
+                    onClick={() => resetToolSettings(tool)}
+                    title="Đặt lại thông số mặc định cho công cụ này"
+                    className="p-1 rounded hover:bg-[#F5F2EB] text-[#7A746C] hover:text-[#1A1917] transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                )}
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F5F2EB] text-[#7A746C] font-medium truncate">
+                  {(() => {
+                    const item = TOOL_ITEMS.find((t) => t.id === tool);
+                    return item?.shortLabel ?? item?.label;
+                  })()}
+                </span>
+              </div>
             </div>
 
             {tool === 'move' && (
@@ -2646,39 +3151,57 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
               </div>
             )}
 
-            {isBrushLikeTool && (
+            {isBrushLikeTool && activeSizedSettings && isSizedTool(tool) && (
               <>
                 <SliderRow
-                  label="Cỡ nét (Size)"
-                  value={brushSize}
+                  label="Cỡ nét (Shift+Cuộn)"
+                  value={activeSizedSettings.size}
                   min={1}
                   max={200}
                   unit="px"
-                  onChange={setBrushSize}
+                  onChange={(v) => updateToolSetting(tool, 'size', v)}
                 />
                 <SliderRow
-                  label="Độ đậm (Opacity)"
-                  value={opacity}
+                  label={tool === 'smudge' ? 'Độ kéo màu (Strength)' : 'Độ đậm (Opacity)'}
+                  value={activeSizedSettings.opacity}
                   min={1}
                   max={100}
                   unit="%"
-                  onChange={setOpacity}
+                  onChange={(v) => updateToolSetting(tool, 'opacity', v)}
                 />
+                {tool !== 'smudge' && (
+                  <SliderRow
+                    label="Lưu lượng (Flow)"
+                    value={activeSizedSettings.flow}
+                    min={10}
+                    max={100}
+                    unit="%"
+                    onChange={(v) => updateToolSetting(tool, 'flow', v)}
+                  />
+                )}
                 <SliderRow
                   label="Độ sắc (Hardness)"
-                  value={hardness}
+                  value={activeSizedSettings.hardness}
                   min={0}
                   max={100}
                   unit="%"
-                  onChange={setHardness}
+                  onChange={(v) => updateToolSetting(tool, 'hardness', v)}
+                />
+                <SliderRow
+                  label="Khoảng cách nét (Spacing)"
+                  value={activeSizedSettings.spacing}
+                  min={5}
+                  max={60}
+                  unit="%"
+                  onChange={(v) => updateToolSetting(tool, 'spacing', v)}
                 />
                 <SliderRow
                   label="Chống rung (Stabilizer)"
-                  value={stabilizer}
+                  value={activeSizedSettings.stabilizer}
                   min={0}
                   max={100}
                   unit="%"
-                  onChange={setStabilizer}
+                  onChange={(v) => updateToolSetting(tool, 'stabilizer', v)}
                 />
               </>
             )}
@@ -2703,88 +3226,188 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
                 />
                 <SliderRow
                   label="Độ đậm (Opacity)"
-                  value={opacity}
+                  value={fillOpacity}
                   min={1}
                   max={100}
                   unit="%"
-                  onChange={setOpacity}
+                  onChange={setFillOpacity}
                 />
               </>
             )}
 
             {(tool === 'clone' || tool === 'eyedropper') && (
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <span className="text-[11px] text-[#7A746C]">Nguồn lấy mẫu</span>
-                <div className="inline-flex rounded-lg bg-[#F5F2EB] border border-[#E4DFD5] p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setSampleSource('part')}
-                    className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
-                      sampleSource === 'part'
-                        ? 'bg-white text-[#1A1917] shadow-xs'
-                        : 'text-[#7A746C] hover:text-[#1A1917]'
-                    }`}
-                  >
-                    Part
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSampleSource('composite')}
-                    className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
-                      sampleSource === 'composite'
-                        ? 'bg-white text-[#1A1917] shadow-xs'
-                        : 'text-[#7A746C] hover:text-[#1A1917]'
-                    }`}
-                  >
-                    Toàn thân
-                  </button>
+              <div className="space-y-2 pt-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#7A746C]">Nguồn lấy mẫu</span>
+                  <div className="inline-flex rounded-lg bg-[#F5F2EB] border border-[#E4DFD5] p-0.5 text-[10.5px]">
+                    <button
+                      type="button"
+                      onClick={() => setSampleSource('composite')}
+                      title="Lấy màu chuẩn từ toàn bộ nhân vật (bỏ qua nền caro)"
+                      className={`px-1.5 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                        sampleSource === 'composite'
+                          ? 'bg-white text-[#1A1917] shadow-xs'
+                          : 'text-[#7A746C] hover:text-[#1A1917]'
+                      }`}
+                    >
+                      Toàn thân
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSampleSource('part')}
+                      title="Chỉ lấy từ lớp đang vẽ (tự fallback nếu điểm trong suốt)"
+                      className={`px-1.5 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                        sampleSource === 'part'
+                          ? 'bg-white text-[#1A1917] shadow-xs'
+                          : 'text-[#7A746C] hover:text-[#1A1917]'
+                      }`}
+                    >
+                      Lớp này
+                    </button>
+                    {tool === 'eyedropper' && (
+                      <button
+                        type="button"
+                        onClick={() => setSampleSource('visual')}
+                        title="Lấy đúng màu nhìn thấy trên màn hình (kể cả độ mờ Ref & nền)"
+                        className={`px-1.5 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                          sampleSource === 'visual'
+                            ? 'bg-white text-[#1A1917] shadow-xs'
+                            : 'text-[#7A746C] hover:text-[#1A1917]'
+                        }`}
+                      >
+                        Hiển thị
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {tool === 'eyedropper' && (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#7A746C]">Vùng chấm</span>
+                      <div className="inline-flex rounded-lg bg-[#F5F2EB] border border-[#E4DFD5] p-0.5 text-[10.5px]">
+                        {([0, 1, 2] as EyedropperSampleRadius[]).map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => setEyedropperRadius(r)}
+                            className={`px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+                              eyedropperRadius === r
+                                ? 'bg-white text-[#1A1917] shadow-xs'
+                                : 'text-[#7A746C] hover:text-[#1A1917]'
+                            }`}
+                          >
+                            {r === 0 ? '1×1' : r === 1 ? '3×3' : '5×5'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-[10.5px] text-[#7A746C] leading-snug">
+                      Sau khi chấm màu sẽ tự động chuyển về <strong>Cọ vẽ (B)</strong>.
+                    </p>
+                  </>
+                )}
               </div>
             )}
 
             {/* Toggles */}
-            {tool !== 'move' && (
+            {tool !== 'move' && tool !== 'eyedropper' && (
               <div className="pt-1 border-t border-[#E4DFD5] space-y-1.5">
-                <label className="flex items-center justify-between text-[11px] cursor-pointer">
-                  <span className="text-[#1A1917] flex items-center gap-1.5">
-                    <Lock className="w-3 h-3 text-[#7A746C]" />
-                    Alpha Lock (khóa trong suốt)
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={alphaLock}
-                    onChange={(e) => setAlphaLock(e.target.checked)}
-                    className="accent-[#254EDB]"
-                  />
-                </label>
+                {tool !== 'eraser' && (
+                  <label className="flex items-center justify-between text-[11px] cursor-pointer">
+                    <span className="text-[#1A1917] flex items-center gap-1.5">
+                      <Lock className="w-3 h-3 text-[#7A746C]" />
+                      Alpha Lock (khóa trong suốt)
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={alphaLock}
+                      onChange={(e) => setAlphaLock(e.target.checked)}
+                      className="accent-[#254EDB]"
+                    />
+                  </label>
+                )}
 
-                <label className="flex items-center justify-between text-[11px] cursor-pointer">
-                  <span className="text-[#1A1917] flex items-center gap-1.5">
-                    <Blend className="w-3 h-3 text-[#7A746C]" />
-                    Lực nhấn bảng vẽ (Stylus)
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={pressureEnabled}
-                    onChange={(e) => setPressureEnabled(e.target.checked)}
-                    className="accent-[#254EDB]"
-                  />
-                </label>
+                {activeSizedSettings && isSizedTool(tool) && (
+                  <>
+                    <label className="flex items-center justify-between text-[11px] cursor-pointer">
+                      <span className="text-[#1A1917] flex items-center gap-1.5">
+                        <Blend className="w-3 h-3 text-[#7A746C]" />
+                        Lực nhấn bút → Cỡ nét
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={activeSizedSettings.pressureSize}
+                        onChange={(e) => updateToolSetting(tool, 'pressureSize', e.target.checked)}
+                        className="accent-[#254EDB]"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between text-[11px] cursor-pointer">
+                      <span className="text-[#1A1917] flex items-center gap-1.5">
+                        <Blend className="w-3 h-3 text-[#7A746C]" />
+                        Lực nhấn bút → Độ đậm
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={activeSizedSettings.pressureOpacity}
+                        onChange={(e) =>
+                          updateToolSetting(tool, 'pressureOpacity', e.target.checked)
+                        }
+                        className="accent-[#254EDB]"
+                      />
+                    </label>
+                  </>
+                )}
               </div>
             )}
           </section>
 
           {/* Color Picker & Recent Swatches */}
           <section className="rounded-xl bg-white border border-[#E4DFD5] p-2.5 space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-[#1A1917]">Màu vẽ</span>
-              <span className="text-[11px] font-mono text-[#7A746C] uppercase">{color}</span>
+              <input
+                type="text"
+                value={hexInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setHexInput(val);
+                  const norm = normalizeHexColor(val);
+                  if (norm) {
+                    latestStateRef.current.color = norm;
+                    setColor(norm);
+                  }
+                }}
+                onBlur={() => {
+                  const norm = normalizeHexColor(hexInput);
+                  if (norm) {
+                    pushRecentColor(norm);
+                  } else {
+                    setHexInput(color);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    const norm = normalizeHexColor(hexInput);
+                    if (norm) {
+                      pushRecentColor(norm);
+                    } else {
+                      setHexInput(color);
+                    }
+                    (e.currentTarget as HTMLInputElement).blur();
+                  }
+                }}
+                maxLength={7}
+                spellCheck={false}
+                aria-label="Mã màu Hex"
+                className="w-[74px] h-6 px-1.5 rounded bg-[#FAF8F4] border border-[#E4DFD5] text-[11px] font-mono text-[#1A1917] uppercase text-right focus:outline-none focus:border-[#254EDB]"
+              />
             </div>
 
             <div className="flex items-center gap-2">
               <input
                 type="color"
-                value={color}
+                value={color.toLowerCase()}
                 onChange={(e) => pushRecentColor(e.target.value)}
                 className="w-10 h-8 rounded-lg border border-[#E4DFD5] bg-transparent cursor-pointer p-0.5 shrink-0"
               />
@@ -2795,10 +3418,10 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
                     <button
                       key={swatch}
                       type="button"
-                      onClick={() => setColor(swatch)}
+                      onClick={() => pushRecentColor(swatch)}
                       title={swatch}
                       style={{ backgroundColor: swatch }}
-                      className={`h-6 rounded-md border transition-transform ${
+                      className={`h-6 rounded-md border transition-transform cursor-pointer ${
                         selected
                           ? 'border-[#254EDB] ring-2 ring-[#254EDB]/30 scale-105'
                           : 'border-[#E4DFD5] hover:scale-105'

@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AvatarModel, CustomRigPin, ExpressionId, RigParams } from '../types/rig';
 import { DEFAULT_RIG_PARAMS } from '../engine/presets';
 import { createPinClip, type TimelineProject, uid } from '../engine/timelineEngine';
@@ -26,6 +26,7 @@ export interface UseRigPinsAndPosesOptions {
   setModel: React.Dispatch<React.SetStateAction<AvatarModel>>;
   setParams: React.Dispatch<React.SetStateAction<RigParams>>;
   setActiveExpression: React.Dispatch<React.SetStateAction<ExpressionId>>;
+  selectedPinId?: string | null;
   setSelectedPinId: React.Dispatch<React.SetStateAction<string | null>>;
   setPlacingRigPin: React.Dispatch<React.SetStateAction<boolean>>;
   setShowRigPins: React.Dispatch<React.SetStateAction<boolean>>;
@@ -52,8 +53,8 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
     setModel,
     setParams,
     setActiveExpression,
+    selectedPinId = null,
     setSelectedPinId,
-    setPlacingRigPin,
     setShowRigPins,
     setSelectedClipId,
     updateTimelineProject,
@@ -65,47 +66,74 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
     historyOpen,
   } = options;
 
+  const selectedPinIdRef = useRef<string | null>(selectedPinId);
+  selectedPinIdRef.current = selectedPinId;
+
   const [customExpressions, setCustomExpressions] = useState<CustomExpressionSlot[]>(() =>
     loadCustomExpressions()
   );
   const [smartLinks, setSmartLinks] = useState<SmartLinkRule[]>(() => loadSmartLinks());
 
-  // Custom Rig Pins CRUD (with pixel-accurate auto-binding to clicked part!)
+  // Custom Rig Bone/Pin Chain CRUD (pixel-accurate auto-binding + Parent -> Child FK chaining!)
   const handlePlaceRigPin = useCallback(
     (x: number, y: number, hitPart?: { id: string; name: string } | null) => {
       onBeforePinMutate?.();
+      const existingPins = modelRef.current.customPins || [];
+      const parentPin = selectedPinIdRef.current
+        ? existingPins.find((p) => p.id === selectedPinIdRef.current)
+        : undefined;
+      const partIds = hitPart
+        ? [hitPart.id]
+        : parentPin
+          ? [...parentPin.partIds]
+          : [];
+      const baseNum = existingPins.length + 1;
+      const pinName = parentPin
+        ? `${hitPart ? hitPart.name : 'Khớp'} #${baseNum}`
+        : hitPart
+          ? `${hitPart.name} Gốc`
+          : `Xương ${baseNum}`;
+
+      const boundPartObj =
+        partIds.length === 1
+          ? modelRef.current.parts.find((p) => p.id === partIds[0])
+          : undefined;
+      // Avoid double-sway on parts that already have strong built-in hair/skirt physics
+      const defaultSpring =
+        boundPartObj && boundPartObj.physicsWeight > 0.25 ? 0.15 : 0.45;
+
       const newPin: CustomRigPin = {
         id: uid('pin'),
-        name: hitPart
-          ? `${hitPart.name} Pin`
-          : `Pin ${(modelRef.current.customPins?.length || 0) + 1}`,
+        name: pinName,
         x,
         y,
-        radius: 0.14,
-        partIds: hitPart ? [hitPart.id] : [],
+        radius: parentPin ? Math.max(0.08, Number((parentPin.radius * 0.9).toFixed(2))) : 0.14,
+        partIds,
         dx: 0,
         dy: 0,
         rotDeg: 0,
-        spring: 0,
+        spring: defaultSpring,
+        parentPinId: parentPin?.id,
       };
       setModel((m) => {
         const next: AvatarModel = { ...m, customPins: [...(m.customPins || []), newPin] };
         schedulePersistModelEdit(next);
         return next;
       });
-      setPlacingRigPin(false);
+      // Keep placingRigPin active so user can chain Root -> Mid -> Tip in 3 clicks (Esc to finish)
       setShowRigPins(true);
       setSelectedPinId(newPin.id);
-      if (hitPart) {
-        showToast(`Đã tự gắn Pin vào lớp "${hitPart.name}"`);
-      }
+      showToast(
+        parentPin
+          ? `Đã nối xương "${parentPin.name}" → "${newPin.name}" (click tiếp để nối, Esc để xong)`
+          : `Đã đặt khớp gốc "${newPin.name}" — click tiếp để nối xương con (Esc để xong)`
+      );
     },
     [
       modelRef,
       onBeforePinMutate,
       schedulePersistModelEdit,
       setModel,
-      setPlacingRigPin,
       setSelectedPinId,
       setShowRigPins,
       showToast,
@@ -131,10 +159,15 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
     (pinId: string) => {
       onBeforePinMutate?.();
       setModel((m) => {
-        const next: AvatarModel = {
-          ...m,
-          customPins: (m.customPins || []).filter((p) => p.id !== pinId),
-        };
+        const list = m.customPins || [];
+        const target = list.find((p) => p.id === pinId);
+        const fallbackParentId = target?.parentPinId;
+        const nextPins = list
+          .filter((p) => p.id !== pinId)
+          .map((p) =>
+            p.parentPinId === pinId ? { ...p, parentPinId: fallbackParentId } : p
+          );
+        const next: AvatarModel = { ...m, customPins: nextPins };
         schedulePersistModelEdit(next);
         return next;
       });

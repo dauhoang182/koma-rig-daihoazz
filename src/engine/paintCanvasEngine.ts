@@ -6,7 +6,7 @@ export type PaintToolId =
   | 'fill'
   | 'eyedropper';
 
-export type PaintSampleSource = 'part' | 'composite';
+export type PaintSampleSource = 'part' | 'composite' | 'visual';
 
 export type PaintBrushConfig = {
   size: number;
@@ -14,6 +14,7 @@ export type PaintBrushConfig = {
   flow: number;
   hardness: number;
   stabilizer: number;
+  spacing?: number;
   alphaLock: boolean;
   pressureSize: boolean;
   pressureOpacity: boolean;
@@ -70,10 +71,27 @@ export function rgbaToHex(r: number, g: number, b: number): string {
   return `#${hr}${hg}${hb}`;
 }
 
+export function getSafe2dContext(
+  canvas: HTMLCanvasElement,
+  willReadFrequently = false
+): CanvasRenderingContext2D | null {
+  try {
+    const ctx = canvas.getContext('2d', {
+      willReadFrequently,
+      colorSpace: 'srgb',
+    } as CanvasRenderingContext2DSettings);
+    if (ctx) return ctx;
+  } catch {
+    // Fallback for browsers that do not support colorSpace option
+  }
+  return canvas.getContext('2d', willReadFrequently ? { willReadFrequently: true } : undefined);
+}
+
 export function samplePixelColor(
   canvas: HTMLCanvasElement,
   x: number,
-  y: number
+  y: number,
+  options?: { radius?: number; minAlpha?: number }
 ): string | null {
   const px = Math.floor(x);
   const py = Math.floor(y);
@@ -87,11 +105,42 @@ export function samplePixelColor(
   ) {
     return null;
   }
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = getSafe2dContext(canvas, true);
   if (!ctx) return null;
-  const d = ctx.getImageData(px, py, 1, 1).data;
-  if (d[3] === 0) return null;
-  return rgbaToHex(d[0], d[1], d[2]);
+
+  const radius = Math.max(0, Math.min(4, Math.floor(options?.radius ?? 0)));
+  const minAlpha = Math.max(1, Math.min(255, Math.floor(options?.minAlpha ?? 16)));
+
+  if (radius === 0) {
+    const d = ctx.getImageData(px, py, 1, 1).data;
+    if (d[3] < minAlpha) return null;
+    return rgbaToHex(d[0], d[1], d[2]);
+  }
+
+  const x0 = Math.max(0, px - radius);
+  const y0 = Math.max(0, py - radius);
+  const x1 = Math.min(canvas.width - 1, px + radius);
+  const y1 = Math.min(canvas.height - 1, py + radius);
+  const w = x1 - x0 + 1;
+  const h = y1 - y0 + 1;
+  const data = ctx.getImageData(x0, y0, w, h).data;
+
+  // Alpha-weighted average so stray/semi-transparent edge pixels never corrupt RGB
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let sumW = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a < minAlpha) continue;
+    const weight = a / 255;
+    sumR += data[i] * weight;
+    sumG += data[i + 1] * weight;
+    sumB += data[i + 2] * weight;
+    sumW += weight;
+  }
+  if (sumW <= 0) return null;
+  return rgbaToHex(sumR / sumW, sumG / sumW, sumB / sumW);
 }
 
 export function floodFillCanvas(
@@ -476,29 +525,29 @@ export class PaintStrokeEngine {
     this.canvas = document.createElement('canvas');
     this.canvas.width = w;
     this.canvas.height = h;
-    const ctx = this.canvas.getContext('2d', { willReadFrequently: true });
+    const ctx = getSafe2dContext(this.canvas, true);
     if (!ctx) {
       throw new Error('Failed to create 2D context for PaintStrokeEngine');
     }
     this.ctx = ctx;
 
     this.stampCanvas = document.createElement('canvas');
-    const sCtx = this.stampCanvas.getContext('2d');
+    const sCtx = getSafe2dContext(this.stampCanvas, false);
     if (!sCtx) throw new Error('Failed to create stamp 2D context');
     this.stampCtx = sCtx;
 
     this.featherCanvas = document.createElement('canvas');
-    const fCtx = this.featherCanvas.getContext('2d');
+    const fCtx = getSafe2dContext(this.featherCanvas, false);
     if (!fCtx) throw new Error('Failed to create feather 2D context');
     this.featherCtx = fCtx;
 
     this.cloneBufCanvas = document.createElement('canvas');
-    const cCtx = this.cloneBufCanvas.getContext('2d');
+    const cCtx = getSafe2dContext(this.cloneBufCanvas, false);
     if (!cCtx) throw new Error('Failed to create clone buffer 2D context');
     this.cloneBufCtx = cCtx;
 
     this.smudgeBufCanvas = document.createElement('canvas');
-    const mCtx = this.smudgeBufCanvas.getContext('2d');
+    const mCtx = getSafe2dContext(this.smudgeBufCanvas, false);
     if (!mCtx) throw new Error('Failed to create smudge buffer 2D context');
     this.smudgeBufCtx = mCtx;
   }
@@ -691,12 +740,13 @@ export class PaintStrokeEngine {
     if (segLen < 1e-4) return;
 
     const baseSize = Math.max(1, cfg.size);
+    const spacingRatio = clamp(cfg.spacing ?? 0.14, 0.04, 0.8);
     const getSpacing = (pressure: number): number => {
       const s =
         tool !== 'smudge' && cfg.pressureSize
           ? Math.max(1, baseSize * (0.2 + 0.8 * pressure))
           : baseSize;
-      return Math.max(0.8, s * 0.14);
+      return Math.max(0.75, s * spacingRatio);
     };
 
     let spacing = getSpacing(this.smoothedPt.pressure);
@@ -772,7 +822,7 @@ export class PaintStrokeEngine {
       this.baseCanvas = document.createElement('canvas');
       this.baseCanvas.width = w;
       this.baseCanvas.height = h;
-      this.baseCtx = this.baseCanvas.getContext('2d');
+      this.baseCtx = getSafe2dContext(this.baseCanvas, false);
     }
     if (
       !this.strokeCanvas ||
@@ -782,7 +832,7 @@ export class PaintStrokeEngine {
       this.strokeCanvas = document.createElement('canvas');
       this.strokeCanvas.width = w;
       this.strokeCanvas.height = h;
-      this.strokeCtx = this.strokeCanvas.getContext('2d');
+      this.strokeCtx = getSafe2dContext(this.strokeCanvas, false);
     }
   }
 

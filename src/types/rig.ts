@@ -82,12 +82,13 @@ export interface CustomRigPin {
   name: string;
   x: number; // 0..1 normalized
   y: number; // 0..1 normalized
-  radius: number; // 0.04..0.35
+  radius: number; // 0.04..0.5
   partIds: string[]; // empty = applies to all parts
-  dx: number; // -0.15..0.15
-  dy: number; // -0.15..0.15
-  rotDeg: number; // -45..45
+  dx: number; // -0.25..0.25
+  dy: number; // -0.25..0.25
+  rotDeg: number; // -90..90
   spring?: number; // 0..1 optional inertial spring sway
+  parentPinId?: string; // optional parent bone ID for AE-style FK bone chain
 }
 
 export interface Point2D {
@@ -300,6 +301,12 @@ export interface PhysicsState {
   skirtFront: { angle: number; vel: number };
   skirtBack: { angle: number; vel: number };
   accessory: { angle: number; vel: number };
+  // Coupled 2nd-segment tip pendulums for organic S-curve follow-through
+  hairLTip: { angle: number; vel: number };
+  hairRTip: { angle: number; vel: number };
+  backHairTip: { angle: number; vel: number };
+  skirtFrontTip: { angle: number; vel: number };
+  skirtBackTip: { angle: number; vel: number };
   bust: { offsetY: number; velY: number; offsetX: number; velX: number };
   bounce: { offsetY: number; velY: number };
   prevAngleX: number;
@@ -307,6 +314,7 @@ export interface PhysicsState {
   prevAngleZ: number;
   prevBodyX: number;
   windPhase: number;
+  windGust: number;
 }
 
 export interface DecomposeProgressEvent {

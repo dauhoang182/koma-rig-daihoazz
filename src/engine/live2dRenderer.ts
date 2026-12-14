@@ -11,6 +11,7 @@ import type {
   RigPart,
   SocketSticker,
 } from '../types/rig';
+import { solvePinChainWorld } from './pinChainSolver';
 
 export interface OnionSkinGhostPass {
   params: RigParams;
@@ -922,7 +923,9 @@ export class Live2DWebGLRenderer {
 
   public syncParts(parts: RigPart[], ultraMesh = false): void {
     const densityTag = ultraMesh ? '2x' : '1x';
-    const neededKeys = new Set(parts.map((p) => `${p.id}::${p.role}::${p.imageUrl}::${densityTag}`));
+    const partCacheKey = (p: RigPart) =>
+      `${p.id}::${p.role}::${p.imageUrl}::${densityTag}::${p.meshCols ?? 0}x${p.meshRows ?? 0}`;
+    const neededKeys = new Set(parts.map(partCacheKey));
 
     for (const [key, gpu] of this.partCache.entries()) {
       if (!neededKeys.has(key)) {
@@ -932,7 +935,7 @@ export class Live2DWebGLRenderer {
     }
 
     for (const part of parts) {
-      const key = `${part.id}::${part.role}::${part.imageUrl}::${densityTag}`;
+      const key = partCacheKey(part);
       if (this.partCache.has(key) || this.loadingKeys.has(key)) continue;
       this.loadingKeys.add(key);
 
@@ -1075,7 +1078,7 @@ export class Live2DWebGLRenderer {
           ? visibilityOverrides[part.id]
           : part.visible;
       if (!vis || part.opacity <= 0.01) continue;
-      const key = `${part.id}::${part.role}::${part.imageUrl}::${densityTag}`;
+      const key = `${part.id}::${part.role}::${part.imageUrl}::${densityTag}::${part.meshCols ?? 0}x${part.meshRows ?? 0}`;
       const gpu = this.partCache.get(key);
       if (!gpu || gpu.alphaMask.length === 0) continue;
       const cx = Math.max(0, Math.min(gpu.alphaW - 1, Math.round(nx * (gpu.alphaW - 1))));
@@ -1372,7 +1375,7 @@ export class Live2DWebGLRenderer {
 
       if (!isPartVis(part) || part.opacity <= 0.005) continue;
 
-      const key = `${part.id}::${part.role}::${part.imageUrl}::${densityTag}`;
+      const key = `${part.id}::${part.role}::${part.imageUrl}::${densityTag}::${part.meshCols ?? 0}x${part.meshRows ?? 0}`;
       const gpu = this.partCache.get(key);
       if (!gpu || gpu.triIndices.length === 0) continue;
 
@@ -1532,41 +1535,33 @@ export class Live2DWebGLRenderer {
     const browR = p.browR ?? 0;
     const browAngle = p.browAngle ?? 0;
     const noseY = p.noseY ?? 0;
-    const activePins =
+    const solvedBones =
       customPins && customPins.length > 0
-        ? customPins
-            .filter(
-              (pin) =>
-                (Math.abs(pin.dx) > 0.0005 ||
-                  Math.abs(pin.dy) > 0.0005 ||
-                  Math.abs(pin.rotDeg) > 0.05 ||
-                  (pin.spring ?? 0) > 0.01) &&
-                (pin.partIds.length === 0 || pin.partIds.includes(part.id))
-            )
-            .map((pin) => {
-              const r = Math.max(0.03, pin.radius);
-              const sp = Math.max(0, Math.min(1, pin.spring ?? 0));
-              const spDx = sp > 0.01 ? (phys.accessory.angle * 0.032 + phys.bangs.angle * 0.014) * sp : 0;
-              const spDy =
-                sp > 0.01 ? (Math.abs(phys.accessory.angle) * -0.008 + phys.bounce.velY * 0.012) * sp : 0;
-              const spRot = sp > 0.01 ? phys.accessory.angle * 14.0 * sp : 0;
-              const rawDx = pin.dx + spDx;
-              const rawDy = pin.dy + spDy;
-              // Clamp isotropic displacement to 0.85 * r (safely below Gaussian RBF fold limit r * sqrt(e) ≈ 1.65 * r)
-              const maxDisp = r * 0.85;
-              const isoMag = Math.hypot(rawDx * aspect, rawDy);
-              const scale = isoMag > maxDisp ? maxDisp / isoMag : 1;
-              return {
-                x: pin.x,
-                y: pin.y,
-                r,
-                invR2: 1 / (r * r),
-                dx: rawDx * scale,
-                dy: rawDy * scale,
-                rotDeg: pin.rotDeg + spRot,
-              };
-            })
+        ? solvePinChainWorld(customPins, aspect, phys, p.wind)
         : [];
+    const activePins = solvedBones
+      .filter(
+        (sb) =>
+          sb.chainActive &&
+          (sb.pin.partIds.length === 0 || sb.pin.partIds.includes(part.id))
+      )
+      .map((sb) => {
+        const pin = sb.pin;
+        const r = Math.max(0.03, pin.radius);
+        // Clamp isotropic displacement safely below MLS fold limit; bone chains allow larger arc travel
+        const maxDisp = sb.parentId ? Math.max(r * 1.35, 0.32) : r * 0.85;
+        const isoMag = Math.hypot(sb.worldDx * aspect, sb.worldDy);
+        const scale = isoMag > maxDisp ? maxDisp / isoMag : 1;
+        return {
+          x: pin.x,
+          y: pin.y,
+          r,
+          invR2: 1 / (r * r),
+          dx: sb.worldDx * scale,
+          dy: sb.worldDy * scale,
+          rotDeg: sb.worldAngleDeg,
+        };
+      });
 
     // V3.0 Sprint 3: Pre-build Rigid MLS control handles (0-GC reusable typed arrays)
     let mlsCount = 0;
@@ -1640,45 +1635,58 @@ export class Live2DWebGLRenderer {
 
     let hairAngle = 0;
     let hairVel = 0;
+    let tipAngle = 0;
     let isSkirt = false;
     let isArm = false;
     if (part.role === 'twin_tail_l' || part.role === 'sidelock_l') {
       hairAngle = phys.hairL.angle;
       hairVel = phys.hairL.vel;
+      tipAngle = phys.hairLTip.angle;
     } else if (part.role === 'twin_tail_r' || part.role === 'sidelock_r') {
       hairAngle = phys.hairR.angle;
       hairVel = phys.hairR.vel;
+      tipAngle = phys.hairRTip.angle;
     } else if (part.role === 'front_hair') {
       hairAngle = phys.bangs.angle;
       hairVel = phys.bangs.vel;
+      tipAngle = phys.bangs.angle * 1.15 - phys.bangs.vel * 0.04;
     } else if (part.role === 'back_hair') {
       hairAngle = phys.backHair.angle;
       hairVel = phys.backHair.vel;
+      tipAngle = phys.backHairTip.angle;
     } else if (part.role === 'accessory') {
       hairAngle = phys.accessory.angle;
       hairVel = phys.accessory.vel;
+      tipAngle = phys.accessory.angle * 1.18 - phys.accessory.vel * 0.05;
     } else if (part.role === 'arm_l' || part.role === 'arm_r' || part.physicsGroup === 'arm_l' || part.physicsGroup === 'arm_r') {
       isArm = true;
       const sideSign = part.role === 'arm_l' || part.physicsGroup === 'arm_l' ? 1 : -1;
       hairAngle = (p.breath * 0.14 - bodyX * 0.22) * sideSign + phys.accessory.angle * 0.18;
+      tipAngle = hairAngle;
     } else if (part.role === 'skirt_front') {
       hairAngle = phys.skirtFront.angle;
       hairVel = phys.skirtFront.vel;
+      tipAngle = phys.skirtFrontTip.angle;
       isSkirt = true;
     } else if (part.role === 'skirt_back') {
       hairAngle = phys.skirtBack.angle;
       hairVel = phys.skirtBack.vel;
+      tipAngle = phys.skirtBackTip.angle;
       isSkirt = true;
     } else if (part.physicsGroup === 'hair_long') {
-      const src = part.pivot.x < 0.5 ? phys.hairL : phys.hairR;
+      const isLeft = part.pivot.x < 0.5;
+      const src = isLeft ? phys.hairL : phys.hairR;
       hairAngle = src.angle;
       hairVel = src.vel;
+      tipAngle = isLeft ? phys.hairLTip.angle : phys.hairRTip.angle;
     } else if (part.physicsGroup === 'hair_front') {
       hairAngle = phys.bangs.angle;
       hairVel = phys.bangs.vel;
+      tipAngle = phys.bangs.angle * 1.15 - phys.bangs.vel * 0.04;
     } else if (part.physicsGroup === 'accessory') {
       hairAngle = phys.accessory.angle;
       hairVel = phys.accessory.vel;
+      tipAngle = phys.accessory.angle * 1.18 - phys.accessory.vel * 0.05;
     }
 
     // Auto multi-strand physics differentiation & root pivot when 1 role is split into multiple clumps (e.g. 3 front_hair strands)
@@ -1854,12 +1862,21 @@ export class Live2DWebGLRenderer {
       const effHairAngle =
         hairAngle +
         (partAmplitude > 0.05
-          ? Math.sin(phys.windPhase * 1.25 + strandPhase) * 0.065 * partAmplitude +
-            hairVel * 0.045 * dampGain
+          ? Math.sin(phys.windPhase * 1.15 + strandPhase) *
+              (0.035 + 0.04 * phys.windGust) *
+              partAmplitude +
+            hairVel * 0.04 * dampGain
+          : 0);
+      const effTipAngle =
+        tipAngle +
+        (partAmplitude > 0.05
+          ? Math.sin(phys.windPhase * 1.15 - 0.85 + strandPhase) *
+              (0.045 + 0.055 * phys.windGust) *
+              partAmplitude
           : 0);
       if (
         effPhysWeight > 0.008 &&
-        (Math.abs(effHairAngle) > 0.0001 || effPartWind > 0.02)
+        (Math.abs(effHairAngle) > 0.0001 || Math.abs(effTipAngle) > 0.0001 || effPartWind > 0.02)
       ) {
         const isUpwardAnchor = part.anchorSide === 'bottom';
         const dyRoot = isUpwardAnchor
@@ -1871,6 +1888,10 @@ export class Live2DWebGLRenderer {
         const tLen = Math.min(1.28, dyRoot / span);
         const bend =
           partStiffness === 1 ? tLen * tLen : Math.pow(tLen, 0.72 + partStiffness * 0.95);
+        // S-curve weights: root follows root pendulum, mid-to-tip whips with delayed tip pendulum
+        const rootCurve = tLen * (1.0 - 0.38 * Math.min(1.0, tLen));
+        const tipCurve = bend * (0.48 + 0.52 * Math.min(1.0, tLen));
+        const gustEnv = 0.35 + 0.65 * Math.min(1.5, phys.windGust / Math.max(0.15, p.wind || 0.5));
 
         if (isArm) {
           // Gentle shoulder-joint pendulum rotation (root dome stays pinned to torso)
@@ -1889,43 +1910,52 @@ export class Live2DWebGLRenderer {
         } else if (isSkirt) {
           const sideDist = x - effPivotX;
           const phaseOff = (part.role === 'skirt_back' ? 1.4 : 0.0) + strandPhase;
+          // Traveling silk wave flowing downward from waist to hem
           const hemWaveX =
-            Math.sin(phys.windPhase * 2.1 + x * 11.0 + y * 5.0 + phaseOff) *
-            (0.0045 + 0.014 * effPartWind) *
+            Math.sin(phys.windPhase * 2.15 - tLen * 4.4 + x * 9.5 + phaseOff) *
+            (0.004 + 0.015 * effPartWind * gustEnv) *
             bend;
           const hemWaveY =
-            Math.cos(phys.windPhase * 2.4 + x * 9.5 + phaseOff) *
-            (0.0022 + 0.0065 * effPartWind) *
+            Math.cos(phys.windPhase * 2.35 - tLen * 3.8 + x * 8.5 + phaseOff) *
+            (0.002 + 0.006 * effPartWind * gustEnv) *
             bend;
-          const windStream = effPartWind * 0.024 * bend;
+          const windStream = effPartWind * 0.022 * gustEnv * tipCurve;
           const flare =
-            (Math.abs(effHairAngle) * 0.05 + Math.max(0, -phys.bounce.velY) * 0.025) * bend;
-          x += (effHairAngle * 0.085 * bend + windStream + hemWaveX + sideDist * flare) * effPhysWeight;
-          y += (-Math.abs(effHairAngle) * 0.016 * bend + hemWaveY) * effPhysWeight;
+            (Math.abs(effTipAngle) * 0.052 + Math.max(0, -phys.bounce.velY) * 0.026) * bend;
+          const dxTotal =
+            (effHairAngle * 0.048 * rootCurve +
+              effTipAngle * 0.058 * tipCurve +
+              windStream +
+              hemWaveX +
+              sideDist * flare) *
+            effPhysWeight;
+          // Arc-length preservation: lateral swing gently lifts the hem along a true circular arc
+          const arcLift = -Math.min(0.032, (dxTotal * dxTotal) / Math.max(0.24, span) * 0.55);
+          x += dxTotal;
+          y += arcLift + hemWaveY * effPhysWeight;
         } else {
           const swayScale = 0.45 + 0.55 * headScale;
+          const sideOff = part.role === 'twin_tail_r' || part.role === 'sidelock_r' ? 1.25 : 0;
+          // Downward-traveling silk wave modulated by organic gust envelope
           const windRipple =
             effPartWind > 0.02
-              ? (effPartWind * 0.028 +
-                  Math.sin(
-                    phys.windPhase * 2.4 +
-                      y * 9.0 +
-                      (part.role === 'twin_tail_r' || part.role === 'sidelock_r' ? 1.1 : 0) +
-                      strandPhase
-                  ) *
-                    0.014 *
-                    effPartWind) *
-                bend *
+              ? (effPartWind * 0.024 * gustEnv * tipCurve +
+                  Math.sin(phys.windPhase * 2.25 - tLen * 4.6 + sideOff + strandPhase) *
+                    0.015 *
+                    effPartWind *
+                    gustEnv *
+                    bend) *
                 swayScale
               : 0;
-          x += (effHairAngle * 0.115 * bend * swayScale + windRipple) * effPhysWeight;
-          y +=
-            (isUpwardAnchor ? 1 : -1) *
-            Math.abs(effHairAngle) *
-            0.018 *
-            bend *
-            swayScale *
+          const dxTotal =
+            (effHairAngle * 0.056 * rootCurve * swayScale +
+              effTipAngle * 0.078 * tipCurve * swayScale +
+              windRipple) *
             effPhysWeight;
+          // Arc-length preservation prevents stiff horizontal shear on long hair
+          const arcLift = Math.min(0.036, (dxTotal * dxTotal) / Math.max(0.22, span) * 0.58);
+          x += dxTotal;
+          y += (isUpwardAnchor ? 1 : -1) * arcLift;
         }
       }
 

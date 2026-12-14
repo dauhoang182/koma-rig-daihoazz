@@ -3268,8 +3268,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                     <span className="w-7 shrink-0">dX</span>
                                     <input
                                       type="range"
-                                      min={-0.15}
-                                      max={0.15}
+                                      min={-0.25}
+                                      max={0.25}
                                       step={0.005}
                                       value={dx}
                                       onChange={(e) => patchPin({ dx: parseFloat(e.target.value) })}
@@ -3281,8 +3281,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                     <span className="w-7 shrink-0">dY</span>
                                     <input
                                       type="range"
-                                      min={-0.15}
-                                      max={0.15}
+                                      min={-0.25}
+                                      max={0.25}
                                       step={0.005}
                                       value={dy}
                                       onChange={(e) => patchPin({ dy: parseFloat(e.target.value) })}
@@ -3294,8 +3294,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                     <span className="w-7 shrink-0">Rot°</span>
                                     <input
                                       type="range"
-                                      min={-45}
-                                      max={45}
+                                      min={-90}
+                                      max={90}
                                       step={1}
                                       value={rotDeg}
                                       onChange={(e) => patchPin({ rotDeg: parseFloat(e.target.value) })}

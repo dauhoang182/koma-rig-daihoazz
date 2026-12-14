@@ -832,6 +832,7 @@ export default function App() {
     setModel,
     setParams,
     setActiveExpression,
+    selectedPinId,
     setSelectedPinId,
     setPlacingRigPin,
     setShowRigPins,

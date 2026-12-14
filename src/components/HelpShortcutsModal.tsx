@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   SlidersHorizontal,
   Clapperboard,
+  Paintbrush,
 } from 'lucide-react';
 
 export interface HelpShortcutsModalProps {
@@ -13,7 +14,7 @@ export interface HelpShortcutsModalProps {
   onClose: () => void;
 }
 
-type HelpTabId = 'timeline' | 'workspace' | 'params' | 'export';
+type HelpTabId = 'timeline' | 'paint' | 'workspace' | 'params' | 'export';
 
 interface ShortcutEntry {
   keys: string[];
@@ -111,12 +112,28 @@ const ANIME_EXPORT_TIPS: TipEntry[] = [
   },
 ];
 
+const PAINT_SHORTCUTS: ShortcutEntry[] = [
+  { keys: ['B', 'E'], label: 'Bút vẽ / Tẩy', detail: 'Mỗi công cụ lưu thông số riêng biệt' },
+  { keys: ['I'], label: 'Ống hút màu', detail: 'Tự quay về Bút vẽ sau khi chấm' },
+  { keys: ['Alt+Click'], label: 'Chấm màu nhanh / Mẫu Clone' },
+  { keys: ['Shift+Cuộn'], label: 'Chỉnh cỡ nét (Size)', detail: 'Hoạt động cho Cọ, Tẩy, Clone, Làm mịn' },
+  { keys: ['[', ']'], label: 'Giảm / Tăng cỡ nét' },
+  { keys: ['S', 'U', 'G', 'V'], label: 'Clone / Làm mịn / Đổ màu / Biến đổi' },
+  { keys: ['Space+Kéo'], label: 'Di chuyển khung vẽ (Pan)' },
+  { keys: ['Cuộn chuột'], label: 'Phóng to / Thu nhỏ tại con trỏ' },
+  { keys: ['Shift+Click'], label: 'Vẽ đường thẳng nối nét trước' },
+  { keys: ['H', 'R', 'A', '0'], label: 'Lật H / Ref / Alpha Mask / Fit' },
+  { keys: ['Ctrl+Z', 'Y'], label: 'Hoàn tác / Làm lại (30 bước)' },
+  { keys: ['Ctrl+Enter'], label: 'Áp dụng lớp vẽ vào Rig WebGL' },
+];
+
 const TABS: Array<{
   id: HelpTabId;
   label: string;
   icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'timeline', label: 'Timeline & NLE', icon: Film },
+  { id: 'paint', label: 'Vẽ bù (4.0)', icon: Paintbrush },
   { id: 'workspace', label: 'Workspace & Dock', icon: LayoutGrid },
   { id: 'params', label: 'Tham số & Parts', icon: SlidersHorizontal },
   { id: 'export', label: 'Anime & Xuất', icon: Clapperboard },
@@ -207,6 +224,40 @@ export const HelpShortcutsModal: React.FC<HelpShortcutsModalProps> = ({
           {activeTab === 'timeline' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {TIMELINE_SHORTCUTS.map((item) => (
+                <div
+                  key={item.label}
+                  className="flex items-center justify-between gap-2.5 rounded-xl border border-[#E4DFD5] bg-white px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[#1A1917] leading-snug">
+                      {item.label}
+                    </div>
+                    {item.detail && (
+                      <div className="text-[10.5px] text-[#7A746C] mt-0.5">
+                        {item.detail}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {item.keys.map((k, idx) => (
+                      <React.Fragment key={k}>
+                        {idx > 0 && (
+                          <span className="text-[10px] text-[#7A746C]">/</span>
+                        )}
+                        <kbd className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-[#E4DFD5] bg-[#FAF8F4] font-mono text-[10.5px] font-semibold text-[#254EDB] whitespace-nowrap">
+                          {k}
+                        </kbd>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeTab === 'paint' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {PAINT_SHORTCUTS.map((item) => (
                 <div
                   key={item.label}
                   className="flex items-center justify-between gap-2.5 rounded-xl border border-[#E4DFD5] bg-white px-3 py-2"

@@ -28,6 +28,11 @@ import {
   evaluateDeterministicBlink,
   evaluateOrganicIdle,
 } from '../engine/idleChoreographer';
+import {
+  computeParentRotForChildAim,
+  solvePinChainWorld,
+  type SolvedBonePin,
+} from '../engine/pinChainSolver';
 import { MOTION_PRESETS } from '../engine/presets';
 import {
   StageVideoRecorder,
@@ -71,9 +76,16 @@ function copyPhysicsInto(dst: PhysicsState, src: PhysicsState): void {
   dst.skirtFront.angle = src.skirtFront.angle; dst.skirtFront.vel = src.skirtFront.vel;
   dst.skirtBack.angle = src.skirtBack.angle; dst.skirtBack.vel = src.skirtBack.vel;
   dst.accessory.angle = src.accessory.angle; dst.accessory.vel = src.accessory.vel;
+  dst.hairLTip.angle = src.hairLTip.angle; dst.hairLTip.vel = src.hairLTip.vel;
+  dst.hairRTip.angle = src.hairRTip.angle; dst.hairRTip.vel = src.hairRTip.vel;
+  dst.backHairTip.angle = src.backHairTip.angle; dst.backHairTip.vel = src.backHairTip.vel;
+  dst.skirtFrontTip.angle = src.skirtFrontTip.angle; dst.skirtFrontTip.vel = src.skirtFrontTip.vel;
+  dst.skirtBackTip.angle = src.skirtBackTip.angle; dst.skirtBackTip.vel = src.skirtBackTip.vel;
   dst.bust.offsetY = src.bust.offsetY; dst.bust.velY = src.bust.velY;
   dst.bust.offsetX = src.bust.offsetX; dst.bust.velX = src.bust.velX;
   dst.bounce.offsetY = src.bounce.offsetY; dst.bounce.velY = src.bounce.velY;
+  dst.windPhase = src.windPhase;
+  dst.windGust = src.windGust;
 }
 
 export interface StageTimelineEvalResult {
@@ -248,6 +260,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   const [camera, setCamera] = useState<CameraTransform>({ panX: 0, panY: 0.015, zoom: 1.0 });
   const cameraRef = useRef<CameraTransform>(camera);
   cameraRef.current = camera;
+  const effCamRef = useRef<CameraTransform>(camera);
 
   // Live mutable refs for zero-overhead 60-165fps rAF loop
   const modelRef = useRef(model);
@@ -291,11 +304,20 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   timelineSeedRef.current = timelineSeed;
   const [draggingCustomPin, setDraggingCustomPin] = useState<{
     id: string;
-    moveAnchor: boolean;
+    mode: 'pull' | 'anchor' | 'rotate' | 'aimParent';
     startX: number;
     startY: number;
     origValX: number;
     origValY: number;
+    centerPxX?: number;
+    centerPxY?: number;
+    parentId?: string;
+    grandParentAngleRad?: number;
+  } | null>(null);
+  const [placeHover, setPlaceHover] = useState<{
+    nx: number;
+    ny: number;
+    partName: string | null;
   } | null>(null);
 
   const physicsRef = useRef(createInitialPhysicsState());
@@ -1244,6 +1266,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               (shakeAmt > 0.0002 ? Math.cos(drawTimeSec * 53) * shakeAmt : 0),
           }
         : baseCam;
+      effCamRef.current = effCam;
 
       // Render WebGL Live2D ArtMeshes + Single-FBO Post-FX + Onion Skinning (preview only)
       const activeGhosts =
@@ -1308,9 +1331,10 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     const rect = el.getBoundingClientRect();
     const mw = model.width || 864;
     const mh = model.height || 1152;
-    const scale = Math.min(rect.width / mw, rect.height / mh) * 0.92 * camera.zoom;
-    const px = (nx - 0.5) * mw * scale + rect.width * 0.5 + camera.panX * rect.width;
-    const py = (ny - 0.5) * mh * scale + rect.height * 0.5 + camera.panY * rect.height;
+    const activeCam = timelineActive ? effCamRef.current : camera;
+    const scale = Math.min(rect.width / mw, rect.height / mh) * 0.92 * activeCam.zoom;
+    const px = (nx - 0.5) * mw * scale + rect.width * 0.5 + activeCam.panX * rect.width;
+    const py = (ny - 0.5) * mh * scale + rect.height * 0.5 + activeCam.panY * rect.height;
     return {
       left: `${(px / Math.max(1, rect.width)) * 100}%`,
       top: `${(py / Math.max(1, rect.height)) * 100}%`,
@@ -1325,12 +1349,13 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     const py = clientY - rect.top;
     const mw = model.width || 864;
     const mh = model.height || 1152;
-    const scale = Math.min(rect.width / mw, rect.height / mh) * 0.92 * camera.zoom;
-    const nx = (px - rect.width * 0.5 - camera.panX * rect.width) / (mw * scale) + 0.5;
-    const ny = (py - rect.height * 0.5 - camera.panY * rect.height) / (mh * scale) + 0.5;
+    const activeCam = timelineActive ? effCamRef.current : camera;
+    const scale = Math.min(rect.width / mw, rect.height / mh) * 0.92 * activeCam.zoom;
+    const nx = (px - rect.width * 0.5 - activeCam.panX * rect.width) / (mw * scale) + 0.5;
+    const ny = (py - rect.height * 0.5 - activeCam.panY * rect.height) / (mh * scale) + 0.5;
     return {
-      x: Math.max(0.03, Math.min(0.97, nx)),
-      y: Math.max(0.03, Math.min(0.97, ny)),
+      x: Math.max(0.02, Math.min(0.98, nx)),
+      y: Math.max(0.02, Math.min(0.98, ny)),
     };
   };
 
@@ -1627,16 +1652,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           onPointerDown={(e) => {
             if (!placingRigPin || !onPlaceRigPin || !containerRef.current) return;
             e.stopPropagation();
-            const rect = containerRef.current.getBoundingClientRect();
-            const mw = model.width || 864;
-            const mh = model.height || 1152;
-            const scale = Math.min(rect.width / mw, rect.height / mh) * 0.92 * camera.zoom;
-            const artW = mw * scale;
-            const artH = mh * scale;
-            const leftPx = rect.width * 0.5 + camera.panX * rect.width - artW * 0.5;
-            const topPx = rect.height * 0.5 + camera.panY * rect.height - artH * 0.5;
-            const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left - leftPx) / Math.max(1, artW)));
-            const ny = Math.max(0.02, Math.min(0.98, (e.clientY - rect.top - topPx) / Math.max(1, artH)));
+            const pt = clientToNorm(e.clientX, e.clientY);
+            const nx = Number(pt.x.toFixed(3));
+            const ny = Number(pt.y.toFixed(3));
             const hitPart =
               rendererRef.current?.pickPartAt(
                 modelRef.current,
@@ -1645,132 +1663,487 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                 settingsRef.current.ultraMesh,
                 timelineVisRefRef.current?.current ?? null
               ) ?? null;
-            onPlaceRigPin(Number(nx.toFixed(3)), Number(ny.toFixed(3)), hitPart);
+            setPlaceHover(null);
+            onPlaceRigPin(nx, ny, hitPart);
           }}
           onPointerMove={(e) => {
+            if (placingRigPin && containerRef.current) {
+              const pt = clientToNorm(e.clientX, e.clientY);
+              const nx = Number(pt.x.toFixed(3));
+              const ny = Number(pt.y.toFixed(3));
+              const hitPart =
+                rendererRef.current?.pickPartAt(
+                  modelRef.current,
+                  nx,
+                  ny,
+                  settingsRef.current.ultraMesh,
+                  timelineVisRefRef.current?.current ?? null
+                ) ?? null;
+              setPlaceHover({ nx, ny, partName: hitPart?.name ?? null });
+              return;
+            }
             if (!draggingCustomPin || !onUpdateRigPin || !containerRef.current) return;
             const rect = containerRef.current.getBoundingClientRect();
             const mw = model.width || 864;
             const mh = model.height || 1152;
-            const scale = Math.min(rect.width / mw, rect.height / mh) * 0.92 * camera.zoom;
+            const activeCam = timelineActive ? effCamRef.current : camera;
+            const scale = Math.min(rect.width / mw, rect.height / mh) * 0.92 * activeCam.zoom;
+
+            if (draggingCustomPin.mode === 'rotate') {
+              const cxPx = draggingCustomPin.centerPxX ?? draggingCustomPin.startX;
+              const cyPx = draggingCustomPin.centerPxY ?? draggingCustomPin.startY;
+              const angRad = Math.atan2(e.clientY - cyPx, e.clientX - cxPx);
+              const deg = Math.max(-90, Math.min(90, Math.round((angRad * 180) / Math.PI)));
+              onUpdateRigPin(draggingCustomPin.id, { rotDeg: deg });
+              return;
+            }
+
             const dnx = (e.clientX - draggingCustomPin.startX) / Math.max(1, mw * scale);
             const dny = (e.clientY - draggingCustomPin.startY) / Math.max(1, mh * scale);
-            if (draggingCustomPin.moveAnchor) {
+
+            if (draggingCustomPin.mode === 'aimParent' && draggingCustomPin.parentId) {
+              const pt = clientToNorm(e.clientX, e.clientY);
+              const aspect = mw / Math.max(1, mh);
+              const solvedNow = solvePinChainWorld(model.customPins || [], aspect);
+              const parentSolved = solvedNow.find((s) => s.pin.id === draggingCustomPin.parentId);
+              const childPin = (model.customPins || []).find((p) => p.id === draggingCustomPin.id);
+              if (parentSolved && childPin) {
+                const nextRot = computeParentRotForChildAim(
+                  parentSolved,
+                  childPin,
+                  pt.x,
+                  pt.y,
+                  aspect,
+                  draggingCustomPin.grandParentAngleRad ?? 0
+                );
+                onUpdateRigPin(parentSolved.pin.id, { rotDeg: nextRot });
+              }
+              return;
+            }
+
+            if (draggingCustomPin.mode === 'anchor') {
               onUpdateRigPin(draggingCustomPin.id, {
                 x: Number(Math.max(0.02, Math.min(0.98, draggingCustomPin.origValX + dnx)).toFixed(3)),
                 y: Number(Math.max(0.02, Math.min(0.98, draggingCustomPin.origValY + dny)).toFixed(3)),
               });
             } else {
               onUpdateRigPin(draggingCustomPin.id, {
-                dx: Number(Math.max(-0.15, Math.min(0.15, draggingCustomPin.origValX + dnx)).toFixed(3)),
-                dy: Number(Math.max(-0.15, Math.min(0.15, draggingCustomPin.origValY + dny)).toFixed(3)),
+                dx: Number(Math.max(-0.25, Math.min(0.25, draggingCustomPin.origValX + dnx)).toFixed(3)),
+                dy: Number(Math.max(-0.25, Math.min(0.25, draggingCustomPin.origValY + dny)).toFixed(3)),
               });
             }
+          }}
+          onPointerLeave={() => {
+            if (placingRigPin) setPlaceHover(null);
           }}
           onPointerUp={() => setDraggingCustomPin(null)}
           onPointerCancel={() => setDraggingCustomPin(null)}
         >
-          {/* Clear status banner when placing a new pin */}
-          {placingRigPin && (
-            <div className="pointer-events-none absolute top-3 sm:top-5 left-1/2 -translate-x-1/2 max-w-[92%] rounded-full border border-[#E85D2A]/50 bg-[#1A1917]/92 px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-lg backdrop-blur-md text-center">
-              Click trực tiếp lên bộ phận cần gắn Pin · <span className="text-[#FDBA74]">Esc để hủy</span>
-            </div>
-          )}
+          {/* Clear status banner when placing / chaining bones */}
+          {placingRigPin && (() => {
+            const parentBone = selectedPinId
+              ? (model.customPins || []).find((p) => p.id === selectedPinId)
+              : null;
+            return (
+              <div className="pointer-events-auto absolute top-3 sm:top-5 left-1/2 -translate-x-1/2 max-w-[94%] rounded-full border border-[#E85D2A]/55 bg-[#1A1917]/94 px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-lg backdrop-blur-md flex items-center gap-2">
+                <span>
+                  {parentBone
+                    ? `Đang nối xương từ "${parentBone.name}" · Click đặt khớp tiếp`
+                    : 'Click lên bộ phận để đặt khớp xương gốc mới'}
+                </span>
+                {parentBone && onSelectRigPin && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectRigPin(null);
+                    }}
+                    className="rounded-full bg-white/15 hover:bg-white/25 px-2 py-0.5 text-[10px] text-[#FDBA74] cursor-pointer"
+                  >
+                    Tách gốc mới
+                  </button>
+                )}
+                <span className="text-[#FDBA74] text-[10px] font-normal">Esc: Xong</span>
+              </div>
+            );
+          })()}
 
-          {/* Origin-to-pull tether lines & influence radius ring for selected pin */}
+          {/* Live crosshair, dashed bone preview & coordinate HUD while placing */}
+          {placingRigPin && placeHover && (() => {
+            const rect = containerRef.current?.getBoundingClientRect();
+            const mw = model.width || 864;
+            const mh = model.height || 1152;
+            const aspect = mw / Math.max(1, mh);
+            const activeCam = timelineActive ? effCamRef.current : camera;
+            const scale = rect ? Math.min(rect.width / mw, rect.height / mh) * 0.92 * activeCam.zoom : 0;
+            const toPx = (nx: number, ny: number) => ({
+              x: rect ? (nx - 0.5) * mw * scale + rect.width * 0.5 + activeCam.panX * rect.width : 0,
+              y: rect ? (ny - 0.5) * mh * scale + rect.height * 0.5 + activeCam.panY * rect.height : 0,
+            });
+            const hp = normToStagePercent(placeHover.nx, placeHover.ny);
+            const solvedPrev = selectedPinId
+              ? solvePinChainWorld(model.customPins || [], aspect).find((s) => s.pin.id === selectedPinId)
+              : null;
+            const pPx = solvedPrev && rect ? toPx(solvedPrev.worldX, solvedPrev.worldY) : null;
+            const cPx = rect ? toPx(placeHover.nx, placeHover.ny) : null;
+            return (
+              <>
+                {pPx && cPx && (
+                  <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible">
+                    <line
+                      x1={pPx.x}
+                      y1={pPx.y}
+                      x2={cPx.x}
+                      y2={cPx.y}
+                      stroke="#E85D2A"
+                      strokeWidth="2.5"
+                      strokeDasharray="5 4"
+                      strokeOpacity="0.9"
+                    />
+                  </svg>
+                )}
+                <div
+                  style={{ left: hp.left, top: hp.top }}
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                >
+                  <div className="w-5 h-5 rounded-full border-2 border-[#E85D2A] bg-[#E85D2A]/18 shadow" />
+                  <div className="absolute left-4 top-4 whitespace-nowrap rounded-md bg-[#1A1917]/94 border border-[#E85D2A]/50 px-2 py-0.5 text-[10px] font-mono text-white shadow-lg">
+                    <span>({placeHover.nx.toFixed(2)}, {placeHover.ny.toFixed(2)})</span>
+                    {placeHover.partName && (
+                      <span className="ml-1.5 text-[#FDBA74] font-sans font-semibold">
+                        → {placeHover.partName}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+
+          {/* AE-style tapered Bone Skeleton, exact MLS radius ring & interactive joint handles */}
           {(() => {
             const rect = containerRef.current?.getBoundingClientRect();
             const mw = model.width || 864;
             const mh = model.height || 1152;
-            const scale = rect ? Math.min(rect.width / mw, rect.height / mh) * 0.92 * camera.zoom : 0;
-            const artMinPx = Math.min(mw, mh) * scale;
-            return (model.customPins || []).map((pin) => {
-              const originPos = normToStagePercent(pin.x, pin.y);
-              const pos = normToStagePercent(pin.x + pin.dx, pin.y + pin.dy);
-              const isSel = selectedPinId === pin.id;
-              const pulled = Math.hypot(pin.dx, pin.dy) > 0.002;
-              const radiusPx = isSel && artMinPx > 0 ? Math.max(16, pin.radius * artMinPx * 2) : 0;
-              return (
-                <React.Fragment key={pin.id}>
-                  {/* Dashed radius guide circle for the currently selected pin */}
-                  {isSel && radiusPx > 0 && (
-                    <div
-                      style={{
-                        left: pos.left,
-                        top: pos.top,
-                        width: `${radiusPx}px`,
-                        height: `${radiusPx}px`,
-                      }}
-                      className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed border-[#E85D2A]/75 bg-[#E85D2A]/[0.06]"
-                    />
-                  )}
-                  {/* Origin dot & dashed tether line when pulled */}
-                  {pulled && (
-                    <>
-                      <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible">
-                        <line
-                          x1={originPos.left}
-                          y1={originPos.top}
-                          x2={pos.left}
-                          y2={pos.top}
-                          stroke={isSel ? '#E85D2A' : '#254EDB'}
-                          strokeWidth="1.5"
-                          strokeDasharray="3 3"
-                          strokeOpacity="0.85"
-                        />
-                      </svg>
-                      <div
-                        style={{ left: originPos.left, top: originPos.top }}
-                        className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-white/90 bg-[#1A1917]/60"
-                      />
-                    </>
-                  )}
-                  <div
-                    style={{ left: pos.left, top: pos.top }}
-                    title={`${pin.name} · Kéo để uốn · Alt+Kéo đổi tâm · Double-click về gốc`}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      onUpdateRigPin?.(pin.id, { dx: 0, dy: 0, rotDeg: 0 });
-                    }}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      try {
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                      } catch {
-                        // ignore synthetic pointer events
-                      }
-                      onSelectRigPin?.(pin.id);
-                      const moveAnchor = e.altKey;
-                      setDraggingCustomPin({
-                        id: pin.id,
-                        moveAnchor,
-                        startX: e.clientX,
-                        startY: e.clientY,
-                        origValX: moveAnchor ? pin.x : pin.dx,
-                        origValY: moveAnchor ? pin.y : pin.dy,
-                      });
-                    }}
-                    onPointerUp={(e) => {
-                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                        e.currentTarget.releasePointerCapture(e.pointerId);
-                      }
-                      setDraggingCustomPin(null);
-                    }}
-                    onPointerCancel={() => setDraggingCustomPin(null)}
-                    className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 p-1.5 group cursor-move touch-none"
-                  >
-                    <div
-                      className={`w-3.5 h-3.5 rounded-full border-2 border-white shadow-md transition-transform ${
-                        isSel ? 'bg-[#E85D2A] scale-125 ring-2 ring-[#E85D2A]/40' : 'bg-[#254EDB] group-hover:scale-115'
-                      }`}
-                    />
-                    <span className="absolute left-1/2 top-6 -translate-x-1/2 whitespace-nowrap rounded bg-[#1a1917]/85 px-1.5 py-0.5 text-[9.5px] font-medium text-white shadow pointer-events-none">
-                      {pin.name}
-                    </span>
-                  </div>
-                </React.Fragment>
-              );
+            const aspect = mw / Math.max(1, mh);
+            const activeCam = timelineActive ? effCamRef.current : camera;
+            const scale = rect ? Math.min(rect.width / mw, rect.height / mh) * 0.92 * activeCam.zoom : 0;
+            // Exact match to live2dRenderer MLS radius (normalized height units: pin.r * mh * scale)
+            const radiusUnitPx = mh * scale;
+            const activePins =
+              timelineActive && timelinePinsRef?.current ? timelinePinsRef.current : model.customPins || [];
+            const solvedList = solvePinChainWorld(activePins, aspect);
+            const solvedById = new Map<string, SolvedBonePin>();
+            for (const s of solvedList) solvedById.set(s.pin.id, s);
+
+            const toPx = (nx: number, ny: number) => ({
+              x: rect ? (nx - 0.5) * mw * scale + rect.width * 0.5 + activeCam.panX * rect.width : 0,
+              y: rect ? (ny - 0.5) * mh * scale + rect.height * 0.5 + activeCam.panY * rect.height : 0,
             });
+
+            return (
+              <>
+                {/* Tapered Bone Polygons (Parent -> Child) */}
+                {rect && solvedList.some((s) => s.parentId) && (
+                  <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible">
+                    {solvedList.map((sb) => {
+                      if (!sb.parentId) return null;
+                      const parent = solvedById.get(sb.parentId);
+                      if (!parent) return null;
+                      const p1 = toPx(parent.worldX, parent.worldY);
+                      const p2 = toPx(sb.worldX, sb.worldY);
+                      const vx = p2.x - p1.x;
+                      const vy = p2.y - p1.y;
+                      const len = Math.hypot(vx, vy);
+                      if (len < 4) return null;
+                      const ux = vx / len;
+                      const uy = vy / len;
+                      const nx = -uy;
+                      const ny = ux;
+                      const halfW = Math.max(4.5, Math.min(10, len * 0.11));
+                      const shoulder = Math.min(len * 0.22, 18);
+                      const sX = p1.x + ux * shoulder;
+                      const sY = p1.y + uy * shoulder;
+                      const pts = [
+                        `${p1.x.toFixed(1)},${p1.y.toFixed(1)}`,
+                        `${(sX + nx * halfW).toFixed(1)},${(sY + ny * halfW).toFixed(1)}`,
+                        `${p2.x.toFixed(1)},${p2.y.toFixed(1)}`,
+                        `${(sX - nx * halfW).toFixed(1)},${(sY - ny * halfW).toFixed(1)}`,
+                      ].join(' ');
+                      const isBoneSelected =
+                        selectedPinId === parent.pin.id || selectedPinId === sb.pin.id;
+                      const fill = isBoneSelected
+                        ? 'rgba(232, 93, 42, 0.26)'
+                        : 'rgba(37, 78, 219, 0.20)';
+                      const stroke = isBoneSelected ? '#E85D2A' : '#254EDB';
+                      return (
+                        <g key={`bone-${parent.pin.id}-${sb.pin.id}`}>
+                          <polygon
+                            points={pts}
+                            fill={fill}
+                            stroke={stroke}
+                            strokeWidth={isBoneSelected ? 2 : 1.5}
+                            strokeLinejoin="round"
+                            className="pointer-events-auto cursor-pointer"
+                            onPointerDown={(e) => {
+                              if (placingRigPin) return;
+                              e.stopPropagation();
+                              onSelectRigPin?.(parent.pin.id);
+                            }}
+                          />
+                          <line
+                            x1={p1.x}
+                            y1={p1.y}
+                            x2={p2.x}
+                            y2={p2.y}
+                            stroke="#FFFFFF"
+                            strokeWidth="0.9"
+                            strokeOpacity="0.65"
+                          />
+                        </g>
+                      );
+                    })}
+                  </svg>
+                )}
+
+                {/* Joint Handles, MLS Radius Ring & Rotation Knobs */}
+                {solvedList.map((sb) => {
+                  const pin = sb.pin;
+                  const parentSolved = sb.parentId ? solvedById.get(sb.parentId) : undefined;
+                  const grandParentSolved = parentSolved?.parentId
+                    ? solvedById.get(parentSolved.parentId)
+                    : undefined;
+                  const originPos = normToStagePercent(pin.x, pin.y);
+                  const pos = normToStagePercent(sb.worldX, sb.worldY);
+                  const isSel = selectedPinId === pin.id;
+                  const isDraggingThis =
+                    draggingCustomPin?.id === pin.id ||
+                    (draggingCustomPin?.mode === 'aimParent' && draggingCustomPin.parentId === pin.id);
+                  const pulled = Math.hypot(sb.worldDx, sb.worldDy) > 0.002;
+                  const radiusPx = isSel && radiusUnitPx > 0 ? Math.max(20, pin.radius * radiusUnitPx * 2) : 0;
+                  const rotRad = sb.worldAngleRad;
+                  const rotArmPx = Math.max(26, Math.min(54, radiusPx * 0.45));
+                  const rotKnobDx = Math.cos(rotRad) * rotArmPx;
+                  const rotKnobDy = Math.sin(rotRad) * rotArmPx;
+                  const springPct = Math.round((pin.spring ?? 0) * 100);
+                  const isRoot = !parentSolved;
+                  return (
+                    <React.Fragment key={pin.id}>
+                      {/* Exact MLS influence radius circle anchored at pin rest origin */}
+                      {isSel && radiusPx > 0 && (
+                        <div
+                          style={{
+                            left: originPos.left,
+                            top: originPos.top,
+                            width: `${radiusPx}px`,
+                            height: `${radiusPx}px`,
+                          }}
+                          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed border-[#E85D2A]/80 bg-[#E85D2A]/[0.04]"
+                        />
+                      )}
+                      {/* Rest-to-deformed tether line for standalone root pins */}
+                      {isRoot && pulled && (
+                        <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible">
+                          <line
+                            x1={originPos.left}
+                            y1={originPos.top}
+                            x2={pos.left}
+                            y2={pos.top}
+                            stroke={isSel ? '#E85D2A' : '#254EDB'}
+                            strokeWidth="1.5"
+                            strokeDasharray="3 3"
+                            strokeOpacity="0.85"
+                          />
+                        </svg>
+                      )}
+                      {/* Draggable Rest Anchor dot (when pulled or selected: drag directly to reposition rest x/y) */}
+                      {(pulled || isSel) && (
+                        <div
+                          style={{ left: originPos.left, top: originPos.top }}
+                          title="Tâm neo gốc (kéo để dời vị trí khớp X/Y)"
+                          onPointerDown={(e) => {
+                            if (placingRigPin) return;
+                            e.stopPropagation();
+                            try {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                            } catch {
+                              // ignore
+                            }
+                            onSelectRigPin?.(pin.id);
+                            setDraggingCustomPin({
+                              id: pin.id,
+                              mode: 'anchor',
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              origValX: pin.x,
+                              origValY: pin.y,
+                            });
+                          }}
+                          onPointerUp={(e) => {
+                            if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            }
+                            setDraggingCustomPin(null);
+                          }}
+                          onPointerCancel={() => setDraggingCustomPin(null)}
+                          className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 p-1 cursor-grab active:cursor-grabbing touch-none"
+                        >
+                          <div className="w-2.5 h-2.5 rounded-full border-[1.5px] border-white bg-[#1A1917]/85 shadow" />
+                        </div>
+                      )}
+                      {/* Interactive Bone Joint Handle */}
+                      <div
+                        style={{ left: pos.left, top: pos.top }}
+                        title={
+                          parentSolved
+                            ? `${pin.name} (Khớp con) · Kéo để xoay xương cha · Shift+Kéo để kéo dãn · Alt+Kéo đổi tâm · Double-click reset`
+                            : `${pin.name} (Khớp gốc) · Kéo để di chuyển · Alt+Kéo đổi tâm · Double-click về gốc`
+                        }
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          onUpdateRigPin?.(pin.id, { dx: 0, dy: 0, rotDeg: 0 });
+                          if (parentSolved) {
+                            onUpdateRigPin?.(parentSolved.pin.id, { rotDeg: 0 });
+                          }
+                        }}
+                        onPointerDown={(e) => {
+                          if (placingRigPin) return;
+                          e.stopPropagation();
+                          try {
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                          } catch {
+                            // ignore
+                          }
+                          onSelectRigPin?.(pin.id);
+                          if (e.altKey) {
+                            setDraggingCustomPin({
+                              id: pin.id,
+                              mode: 'anchor',
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              origValX: pin.x,
+                              origValY: pin.y,
+                            });
+                            return;
+                          }
+                          if (parentSolved && !e.shiftKey) {
+                            // AE-style direct bone aiming: dragging a child joint rotates its parent bone cleanly!
+                            setDraggingCustomPin({
+                              id: pin.id,
+                              mode: 'aimParent',
+                              parentId: parentSolved.pin.id,
+                              grandParentAngleRad: grandParentSolved?.worldAngleRad ?? 0,
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              origValX: parentSolved.pin.rotDeg,
+                              origValY: 0,
+                            });
+                            return;
+                          }
+                          setDraggingCustomPin({
+                            id: pin.id,
+                            mode: 'pull',
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            origValX: pin.dx,
+                            origValY: pin.dy,
+                          });
+                        }}
+                        onPointerUp={(e) => {
+                          if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                            e.currentTarget.releasePointerCapture(e.pointerId);
+                          }
+                          setDraggingCustomPin(null);
+                        }}
+                        onPointerCancel={() => setDraggingCustomPin(null)}
+                        className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 p-1.5 group cursor-move touch-none"
+                      >
+                        <div
+                          className={`${isRoot ? 'w-4 h-4' : 'w-3.5 h-3.5'} rounded-full border-2 border-white shadow-md transition-transform ${
+                            isSel
+                              ? 'bg-[#E85D2A] scale-120 ring-2 ring-[#E85D2A]/45'
+                              : isRoot
+                                ? 'bg-[#254EDB] group-hover:scale-115'
+                                : 'bg-[#06B6D4] group-hover:scale-115'
+                          }`}
+                        />
+                        {/* Interactive Rotation arm & knob for selected bone */}
+                        {isSel && (
+                          <>
+                            <div
+                              style={{
+                                width: `${rotArmPx}px`,
+                                transform: `rotate(${sb.worldAngleDeg}deg)`,
+                              }}
+                              className="pointer-events-none absolute left-1/2 top-1/2 h-[1.5px] origin-left bg-[#06B6D4]/90"
+                            />
+                            <div
+                              style={{
+                                transform: `translate(${rotKnobDx}px, ${rotKnobDy}px)`,
+                              }}
+                              title={`Xoay khớp (${pin.rotDeg || 0}°) · Kéo để xoay · Double-click về 0°`}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                onUpdateRigPin?.(pin.id, { rotDeg: 0 });
+                              }}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                try {
+                                  e.currentTarget.setPointerCapture(e.pointerId);
+                                } catch {
+                                  // ignore
+                                }
+                                const parentRect = e.currentTarget.parentElement?.getBoundingClientRect();
+                                const centerPxX = parentRect
+                                  ? parentRect.left + parentRect.width / 2
+                                  : e.clientX;
+                                const centerPxY = parentRect
+                                  ? parentRect.top + parentRect.height / 2
+                                  : e.clientY;
+                                setDraggingCustomPin({
+                                  id: pin.id,
+                                  mode: 'rotate',
+                                  startX: e.clientX,
+                                  startY: e.clientY,
+                                  origValX: pin.rotDeg || 0,
+                                  origValY: 0,
+                                  centerPxX,
+                                  centerPxY,
+                                });
+                              }}
+                              onPointerUp={(e) => {
+                                if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                                  e.currentTarget.releasePointerCapture(e.pointerId);
+                                }
+                                setDraggingCustomPin(null);
+                              }}
+                              className="pointer-events-auto absolute left-1/2 top-1/2 -ml-1.5 -mt-1.5 w-3 h-3 rounded-full border-[1.5px] border-white bg-[#06B6D4] shadow cursor-grab active:cursor-grabbing"
+                            />
+                          </>
+                        )}
+                        <span className="absolute left-1/2 top-6 -translate-x-1/2 whitespace-nowrap rounded bg-[#1a1917]/90 px-1.5 py-0.5 text-[9.5px] font-medium text-white shadow pointer-events-none flex items-center gap-1">
+                          <span>{pin.name}</span>
+                          {springPct > 0 && (
+                            <span className="text-[8.5px] text-emerald-300 font-mono">~{springPct}%</span>
+                          )}
+                          {isDraggingThis && (
+                            <span className="text-[8.5px] text-[#FDBA74] font-mono">
+                              {draggingCustomPin?.mode === 'anchor'
+                                ? `(${pin.x.toFixed(2)},${pin.y.toFixed(2)})`
+                                : draggingCustomPin?.mode === 'rotate' ||
+                                    draggingCustomPin?.mode === 'aimParent'
+                                  ? `${pin.rotDeg}°`
+                                  : `Δ(${pin.dx.toFixed(2)},${pin.dy.toFixed(2)})`}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+              </>
+            );
           })()}
         </div>
       )}

@@ -24,6 +24,7 @@ import {
   type TimelineClip,
 } from '../engine/timelineEngine';
 import { useI18n } from '../i18n/I18nContext';
+import { buildPinTreeList, isDescendantPin } from '../engine/pinChainSolver';
 
 export interface AudioTrackClipConfig {
   startSec: number;
@@ -990,6 +991,45 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
           />
         </div>
 
+        {/* Per-part WebGL Mesh Grid Density */}
+        <div className="rounded-lg border border-[#E4DFD5] bg-white p-2 space-y-2">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#7A746C]">
+              Lưới WebGL Mesh
+            </span>
+            <span className="text-[9.5px] font-mono text-[#7A746C]">
+              {selectedPart.meshCols || 14}×{selectedPart.meshRows || 14} ô
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <CompactSlider
+              label="Cột (Cols)"
+              value={selectedPart.meshCols || 14}
+              min={6}
+              max={32}
+              step={2}
+              defaultValue={14}
+              display={`${selectedPart.meshCols || 14}`}
+              tooltip="Số cột lưới chia ngang của Part (nhiều hơn = uốn cong mịn hơn)"
+              onChange={(v) => onUpdatePart?.(selectedPart.id, { meshCols: Math.round(v) })}
+            />
+            <CompactSlider
+              label="Hàng (Rows)"
+              value={selectedPart.meshRows || 14}
+              min={6}
+              max={32}
+              step={2}
+              defaultValue={14}
+              display={`${selectedPart.meshRows || 14}`}
+              tooltip="Số hàng lưới chia dọc của Part (tăng lên 20–28 cho tóc dài/váy)"
+              onChange={(v) => onUpdatePart?.(selectedPart.id, { meshRows: Math.round(v) })}
+            />
+          </div>
+          <p className="text-[9.5px] text-[#7A746C] leading-snug">
+            Bật nút <strong>Mesh</strong> trên sân khấu hoặc rê vào Part để xem lưới tam giác thực tế.
+          </p>
+        </div>
+
         {/* Render & Compositing */}
         <div className="rounded-lg border border-[#E4DFD5] bg-white p-2 space-y-2">
           <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#7A746C]">
@@ -1146,7 +1186,11 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
             <button
               type="button"
               onClick={onTogglePlacingRigPin}
-              title="Bấm rồi click trực tiếp lên bộ phận trên sân khấu để gắn Pin mới"
+              title={
+                selectedPin
+                  ? 'Nối thêm khớp xương con vào khớp đang chọn (bấm Esc để dừng)'
+                  : 'Đặt khớp xương gốc mới lên sân khấu (click liên tiếp để nối chuỗi)'
+              }
               className={`flex-1 h-7 inline-flex items-center justify-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition cursor-pointer ${
                 placingRigPin
                   ? 'bg-[#E85D2A] text-white'
@@ -1154,7 +1198,26 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
               }`}
             >
               <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{placingRigPin ? 'Click lên nhân vật...' : 'Đặt Pin mới'}</span>
+              <span className="truncate">
+                {placingRigPin
+                  ? 'Đang nối xương...'
+                  : selectedPin
+                    ? 'Nối xương con'
+                    : 'Đặt xương gốc'}
+              </span>
+            </button>
+          )}
+          {onTogglePlacingRigPin && selectedPin && onSelectPin && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectPin('');
+                if (!placingRigPin) onTogglePlacingRigPin();
+              }}
+              title="Bắt đầu một chuỗi xương gốc mới độc lập"
+              className="h-7 px-2 inline-flex items-center justify-center rounded-lg border border-[#DFD9CE] bg-white text-[10.5px] font-medium text-[#5C5750] hover:text-[#1A1917] hover:border-[#254EDB]/40 transition cursor-pointer shrink-0"
+            >
+              + Gốc mới
             </button>
           )}
           {onToggleShowRigPins && (
@@ -1211,6 +1274,8 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
     }
 
     const boundPartId = selectedPin.partIds.length === 1 ? selectedPin.partIds[0] : '';
+    const pinTree = buildPinTreeList(pins);
+    const validParents = pins.filter((p) => !isDescendantPin(pins, selectedPin.id, p.id));
 
     return (
       <div className="space-y-2.5">
@@ -1221,12 +1286,12 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
               <select
                 value={selectedPin.id}
                 onChange={(e) => onSelectPin(e.target.value)}
-                title="Chuyển sang Custom Pin khác"
+                title="Chuyển sang khớp xương khác"
                 className="flex-1 min-w-0 h-7 rounded border border-[#E4DFD5] bg-[#FAF8F4] px-2 text-[11.5px] font-semibold text-[#1A1917] focus:outline-none focus:border-[#254EDB] cursor-pointer"
               >
-                {pins.map((pin) => (
+                {pinTree.map(({ pin, depth }) => (
                   <option key={pin.id} value={pin.id}>
-                    {pin.name}
+                    {depth > 0 ? `${'  '.repeat(depth)}↳ ${pin.name}` : `● ${pin.name}`}
                   </option>
                 ))}
               </select>
@@ -1257,6 +1322,25 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
                 </button>
               )}
             </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-medium text-[#7A746C] shrink-0">Xương cha:</span>
+            <select
+              value={selectedPin.parentPinId ?? ''}
+              onChange={(e) => {
+                const v = e.target.value;
+                onUpdatePin?.(selectedPin.id, { parentPinId: v || undefined });
+              }}
+              title="Nối khớp này làm xương con của khớp khác (FK xoay theo chuỗi)"
+              className="flex-1 min-w-0 h-6 rounded border border-[#E4DFD5] bg-[#FAF8F4] px-1.5 text-[10.5px] text-[#1A1917] focus:outline-none focus:border-[#254EDB] cursor-pointer"
+            >
+              <option value="">(Khớp gốc — không có cha)</option>
+              {validParents.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="flex items-center gap-1.5">
             <span className="text-[10px] font-medium text-[#7A746C] shrink-0">Gắn Part:</span>
@@ -1323,13 +1407,14 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
           />
 
           <CompactSlider
-            label="Xoay"
+            label="Xoay khớp (FK)"
             value={selectedPin.rotDeg}
-            min={-45}
-            max={45}
+            min={-90}
+            max={90}
             step={0.5}
+            defaultValue={0}
             display={`${selectedPin.rotDeg.toFixed(1)}°`}
-            tooltip="Xoay cục bộ quanh tâm Pin (-45° đến +45°)"
+            tooltip="Xoay khớp cục bộ (-90° đến +90°). Các xương con phía dưới sẽ tự xoay theo!"
             onChange={(v) => onUpdatePin?.(selectedPin.id, { rotDeg: v })}
           />
 
@@ -1370,8 +1455,8 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
                   <CompactSlider
                     label="Kéo dX"
                     value={selectedPin.dx}
-                    min={-0.15}
-                    max={0.15}
+                    min={-0.25}
+                    max={0.25}
                     step={0.002}
                     display={selectedPin.dx.toFixed(3)}
                     tooltip="Độ kéo lệch ngang (kéo trực tiếp chấm Pin trên sân khấu cho nhanh)"
@@ -1380,8 +1465,8 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
                   <CompactSlider
                     label="Kéo dY"
                     value={selectedPin.dy}
-                    min={-0.15}
-                    max={0.15}
+                    min={-0.25}
+                    max={0.25}
                     step={0.002}
                     display={selectedPin.dy.toFixed(3)}
                     tooltip="Độ kéo lệch dọc (kéo trực tiếp chấm Pin trên sân khấu cho nhanh)"

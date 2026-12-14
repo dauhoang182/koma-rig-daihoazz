@@ -9,6 +9,11 @@ export function createInitialPhysicsState(): PhysicsState {
     skirtFront: { angle: 0, vel: 0 },
     skirtBack: { angle: 0, vel: 0 },
     accessory: { angle: 0, vel: 0 },
+    hairLTip: { angle: 0, vel: 0 },
+    hairRTip: { angle: 0, vel: 0 },
+    backHairTip: { angle: 0, vel: 0 },
+    skirtFrontTip: { angle: 0, vel: 0 },
+    skirtBackTip: { angle: 0, vel: 0 },
     bust: { offsetY: 0, velY: 0, offsetX: 0, velX: 0 },
     bounce: { offsetY: 0, velY: 0 },
     prevAngleX: 0,
@@ -16,7 +21,35 @@ export function createInitialPhysicsState(): PhysicsState {
     prevAngleZ: 0,
     prevBodyX: 0,
     windPhase: 0,
+    windGust: 0,
   };
+}
+
+/** Deterministic smooth 1D value noise in [-1..1] for organic non-robotic wind gusts (0-GC). */
+function hash1D(n: number): number {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return (s - Math.floor(s)) * 2 - 1;
+}
+
+function smoothNoise1D(x: number): number {
+  const i = Math.floor(x);
+  const f = x - i;
+  const u = f * f * (3 - 2 * f);
+  return hash1D(i) * (1 - u) + hash1D(i + 1) * u;
+}
+
+function sampleOrganicGust(phase: number, seedOffset: number): { gust: number; envelope: number } {
+  const t = phase * 0.42 + seedOffset;
+  // Slow gust envelope: calm lulls -> rising swell -> gust peak -> gentle settle
+  const envRaw = 0.5 + 0.5 * smoothNoise1D(t * 0.55 + 3.7);
+  const envelope = 0.25 + 0.95 * Math.pow(envRaw, 1.45);
+  // Multi-octave organic turbulence
+  const n1 = smoothNoise1D(t * 1.15);
+  const n2 = smoothNoise1D(t * 2.45 + 11.3) * 0.45;
+  const n3 = smoothNoise1D(t * 4.8 + 23.1) * 0.2;
+  const directionalBias = 0.42 * envelope;
+  const gust = directionalBias + (n1 + n2 + n3) * 0.36 * envelope;
+  return { gust, envelope };
 }
 
 /**
@@ -87,18 +120,28 @@ export function stepPhysics(
     state.skirtBack.vel *= decay;
     state.accessory.angle *= decay;
     state.accessory.vel *= decay;
+    state.hairLTip.angle *= decay;
+    state.hairLTip.vel *= decay;
+    state.hairRTip.angle *= decay;
+    state.hairRTip.vel *= decay;
+    state.backHairTip.angle *= decay;
+    state.backHairTip.vel *= decay;
+    state.skirtFrontTip.angle *= decay;
+    state.skirtFrontTip.vel *= decay;
+    state.skirtBackTip.angle *= decay;
+    state.skirtBackTip.vel *= decay;
     state.bust.offsetY *= decay;
     state.bust.offsetX *= decay;
+    state.windGust *= decay;
     return;
   }
 
-  state.windPhase += clampedDt * (1.8 + params.wind * 1.4);
-  const gustL =
-    params.wind *
-    (0.32 * Math.sin(state.windPhase) + 0.16 * Math.sin(state.windPhase * 2.3 + 0.7));
-  const gustR =
-    params.wind *
-    (0.32 * Math.sin(state.windPhase * 0.94 + 0.45) + 0.16 * Math.sin(state.windPhase * 2.1 + 1.4));
+  state.windPhase += clampedDt * (1.75 + params.wind * 1.55);
+  const orgL = sampleOrganicGust(state.windPhase, 0.0);
+  const orgR = sampleOrganicGust(state.windPhase * 0.96, 4.17);
+  state.windGust = params.wind * orgL.envelope;
+  const gustL = params.wind * orgL.gust;
+  const gustR = params.wind * orgR.gust;
 
   const physScale = params.physicsStrength * physicsMix;
   const hairScale = params.hairPhysics * physScale;
@@ -168,6 +211,43 @@ export function stepPhysics(
     gravityTilt * 0.75 + gustL * 0.48 * hairScale + inertiaX * 0.9 + bounceRecoil * 0.45,
     62,
     6.0,
+    clampedDt
+  );
+
+  // Coupled 2nd-segment tip pendulums (S-curve follow-through: tip lags behind root & whips on stop!)
+  stepPendulum(
+    state.hairLTip,
+    state.hairL.angle * 1.22 - state.hairL.vel * 0.085 + gustL * 0.34 * hairScale,
+    24,
+    3.4,
+    clampedDt
+  );
+  stepPendulum(
+    state.hairRTip,
+    state.hairR.angle * 1.22 - state.hairR.vel * 0.085 + gustR * 0.34 * hairScale,
+    22,
+    3.2,
+    clampedDt
+  );
+  stepPendulum(
+    state.backHairTip,
+    state.backHair.angle * 1.18 - state.backHair.vel * 0.095 + gustR * 0.28 * hairScale,
+    18,
+    3.0,
+    clampedDt
+  );
+  stepPendulum(
+    state.skirtFrontTip,
+    state.skirtFront.angle * 1.2 - state.skirtFront.vel * 0.08 + gustL * 0.42 * physScale,
+    21,
+    3.3,
+    clampedDt
+  );
+  stepPendulum(
+    state.skirtBackTip,
+    state.skirtBack.angle * 1.25 - state.skirtBack.vel * 0.09 + gustR * 0.52 * physScale,
+    16,
+    2.9,
     clampedDt
   );
 
@@ -260,10 +340,10 @@ export function evaluateMotion(motionId: MotionId, t: number): Partial<RigParams
 }
 
 // ============================================================================
-// Bake Physics to Timeline (19 floats / frame, 0-GC runtime sampling)
+// Bake Physics to Timeline (30 floats / frame, 0-GC runtime sampling)
 // ============================================================================
 
-const BAKED_STRIDE = 19;
+const BAKED_STRIDE = 30;
 
 export interface BakedPhysicsTrack {
   fps: number;
@@ -292,6 +372,17 @@ function packPhysicsFrame(data: Float32Array, offset: number, s: PhysicsState): 
   data[offset + 16] = s.bounce.offsetY;
   data[offset + 17] = s.bounce.velY;
   data[offset + 18] = s.windPhase;
+  data[offset + 19] = s.hairLTip.angle;
+  data[offset + 20] = s.hairLTip.vel;
+  data[offset + 21] = s.hairRTip.angle;
+  data[offset + 22] = s.hairRTip.vel;
+  data[offset + 23] = s.backHairTip.angle;
+  data[offset + 24] = s.backHairTip.vel;
+  data[offset + 25] = s.skirtFrontTip.angle;
+  data[offset + 26] = s.skirtFrontTip.vel;
+  data[offset + 27] = s.skirtBackTip.angle;
+  data[offset + 28] = s.skirtBackTip.vel;
+  data[offset + 29] = s.windGust;
 }
 
 export function bakePhysicsTimeline(opts: {
@@ -374,4 +465,15 @@ export function sampleBakedPhysics(
   out.bounce.offsetY = (d[o0 + 16] + (d[o1 + 16] - d[o0 + 16]) * alpha) * mix;
   out.bounce.velY = (d[o0 + 17] + (d[o1 + 17] - d[o0 + 17]) * alpha) * mix;
   out.windPhase = d[o0 + 18] + (d[o1 + 18] - d[o0 + 18]) * alpha;
+  out.hairLTip.angle = (d[o0 + 19] + (d[o1 + 19] - d[o0 + 19]) * alpha) * mix;
+  out.hairLTip.vel = (d[o0 + 20] + (d[o1 + 20] - d[o0 + 20]) * alpha) * mix;
+  out.hairRTip.angle = (d[o0 + 21] + (d[o1 + 21] - d[o0 + 21]) * alpha) * mix;
+  out.hairRTip.vel = (d[o0 + 22] + (d[o1 + 22] - d[o0 + 22]) * alpha) * mix;
+  out.backHairTip.angle = (d[o0 + 23] + (d[o1 + 23] - d[o0 + 23]) * alpha) * mix;
+  out.backHairTip.vel = (d[o0 + 24] + (d[o1 + 24] - d[o0 + 24]) * alpha) * mix;
+  out.skirtFrontTip.angle = (d[o0 + 25] + (d[o1 + 25] - d[o0 + 25]) * alpha) * mix;
+  out.skirtFrontTip.vel = (d[o0 + 26] + (d[o1 + 26] - d[o0 + 26]) * alpha) * mix;
+  out.skirtBackTip.angle = (d[o0 + 27] + (d[o1 + 27] - d[o0 + 27]) * alpha) * mix;
+  out.skirtBackTip.vel = (d[o0 + 28] + (d[o1 + 28] - d[o0 + 28]) * alpha) * mix;
+  out.windGust = (d[o0 + 29] + (d[o1 + 29] - d[o0 + 29]) * alpha) * mix;
 }

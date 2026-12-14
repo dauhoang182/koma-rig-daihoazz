@@ -483,6 +483,7 @@ export function evaluateTimelinePins(
         slot.dy = base.dy;
         slot.rotDeg = base.rotDeg;
         slot.spring = base.spring;
+        slot.parentPinId = base.parentPinId;
       } else {
         out[i] = { ...base };
       }
@@ -518,9 +519,9 @@ export function evaluateTimelinePins(
 
   for (let pi = 0; pi < count; pi++) {
     const pin = out[pi];
-    pin.dx = clamp(pin.dx, -0.15, 0.15);
-    pin.dy = clamp(pin.dy, -0.15, 0.15);
-    pin.rotDeg = clamp(pin.rotDeg, -45, 45);
+    pin.dx = clamp(pin.dx, -0.25, 0.25);
+    pin.dy = clamp(pin.dy, -0.25, 0.25);
+    pin.rotDeg = clamp(pin.rotDeg, -90, 90);
   }
 
   return out;
