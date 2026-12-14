@@ -260,7 +260,21 @@ export default function App() {
   const [model, setModel] = useState<AvatarModel>(() =>
     applySavedRigOverrides(DEFAULT_PRESET_MODEL)
   );
-  const [params, setParams] = useState<RigParams>({ ...DEFAULT_RIG_PARAMS });
+  const [params, setParams] = useState<RigParams>(() => {
+    try {
+      const mId = getActiveModelId() || DEFAULT_PRESET_MODEL.id;
+      const raw = localStorage.getItem(`komarig_rig_params_v1:${mId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<RigParams>;
+        if (parsed && typeof parsed === 'object') {
+          return { ...DEFAULT_RIG_PARAMS, ...parsed };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { ...DEFAULT_RIG_PARAMS };
+  });
   const [liveParams, setLiveParams] = useState<RigParams>({ ...DEFAULT_RIG_PARAMS });
   const [activeExpression, setActiveExpression] = useState<ExpressionId>('normal');
   const [activeMotion, setActiveMotion] = useState<{ id: MotionId; startedAt: number } | null>(null);
@@ -269,21 +283,52 @@ export default function App() {
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [resetCameraTrigger, setResetCameraTrigger] = useState(0);
 
-  const [settings, setSettings] = useState<ViewerSettings>({
-    autoIdle: true,
-    dragFollow: true,
-    autoBlink: true,
-    autoBreath: true,
-    physicsEnabled: true,
-    showMesh: false,
-    editLandmarks: false,
-    background: 'paper',
-    postFx: { ...DEFAULT_POST_FX },
+  const [settings, setSettings] = useState<ViewerSettings>(() => {
+    const defaults: ViewerSettings = {
+      autoIdle: true,
+      dragFollow: true,
+      autoBlink: true,
+      autoBreath: true,
+      physicsEnabled: true,
+      showMesh: false,
+      editLandmarks: false,
+      background: 'paper',
+      postFx: { ...DEFAULT_POST_FX },
+    };
+    try {
+      const raw = localStorage.getItem('komarig_viewer_settings_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ViewerSettings>;
+        if (parsed && typeof parsed === 'object') {
+          return {
+            ...defaults,
+            ...parsed,
+            postFx: { ...DEFAULT_POST_FX, ...(parsed.postFx ?? {}) },
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return defaults;
   });
-  const [onionSkin, setOnionSkin] = useState<OnionSkinConfig>({
-    enabled: false,
-    stepSec: 0.15,
-    opacity: 0.26,
+  const [onionSkin, setOnionSkin] = useState<OnionSkinConfig>(() => {
+    try {
+      const raw = localStorage.getItem('komarig_onion_skin_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<OnionSkinConfig>;
+        if (parsed && typeof parsed === 'object') {
+          return {
+            enabled: Boolean(parsed.enabled),
+            stepSec: typeof parsed.stepSec === 'number' ? parsed.stepSec : 0.15,
+            opacity: typeof parsed.opacity === 'number' ? parsed.opacity : 0.26,
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { enabled: false, stepSec: 0.15, opacity: 0.26 };
   });
   const onionSkinRef = useRef<OnionSkinConfig>(onionSkin);
   onionSkinRef.current = onionSkin;
@@ -340,7 +385,50 @@ export default function App() {
   const [isExportingAll, setIsExportingAll] = useState(false);
 
   // Dedicated Workspace Tabs (Studio | Timeline | Paint/Touch-up | Deliver/Export) & 60fps Ref-driven Playback
-  const [workspaceTab, setWorkspaceTab] = useState<'studio' | 'timeline' | 'paint' | 'deliver'>('studio');
+  const [workspaceTab, setWorkspaceTab] = useState<'studio' | 'timeline' | 'paint' | 'deliver'>(() => {
+    try {
+      const saved = localStorage.getItem('komarig_workspace_tab_v1');
+      if (saved === 'studio' || saved === 'timeline' || saved === 'paint' || saved === 'deliver') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'studio';
+  });
+
+  // Persist workspaceTab, viewer settings (incl. Anime Lab Post-FX), onionSkin & per-model RigParams across F5/HMR
+  useEffect(() => {
+    try {
+      localStorage.setItem('komarig_workspace_tab_v1', workspaceTab);
+    } catch {
+      // ignore
+    }
+  }, [workspaceTab]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('komarig_viewer_settings_v1', JSON.stringify(settings));
+    } catch {
+      // ignore
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('komarig_onion_skin_v1', JSON.stringify(onionSkin));
+    } catch {
+      // ignore
+    }
+  }, [onionSkin]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`komarig_rig_params_v1:${model.id}`, JSON.stringify(params));
+    } catch {
+      // ignore
+    }
+  }, [model.id, params]);
   const [paintPipOpen, setPaintPipOpen] = useState<boolean>(true);
   const isTimelineContext = workspaceTab === 'timeline' || workspaceTab === 'deliver';
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -634,12 +722,9 @@ export default function App() {
     setTimelineTime(0);
   }, [model.id, resetTimelineProject]);
 
-  // Persist timeline edits to localStorage (debounced lightly)
+  // Persist timeline edits to localStorage immediately so F5/HMR never drops recent clip edits
   useEffect(() => {
-    const id = window.setTimeout(() => {
-      saveTimelineToStorage(model.id, timelineProject);
-    }, 300);
-    return () => window.clearTimeout(id);
+    saveTimelineToStorage(model.id, timelineProject);
   }, [model.id, timelineProject]);
 
   // Timeline baseline uses ALL user params so dragging sliders without a selected clip edits Base Pose live!
