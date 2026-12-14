@@ -60,6 +60,8 @@ export interface DeepInspectorPanelProps {
   onUpdatePin?: (pinId: string, patch: Partial<CustomRigPin>) => void;
   editLandmarks?: boolean;
   onToggleEditLandmarks?: () => void;
+  onAutoCalibrateLandmarks?: () => void;
+  onSmartAutoRigBones?: () => void;
   showRigPins?: boolean;
   placingRigPin?: boolean;
   rigTargetPartId?: string;
@@ -429,6 +431,8 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
   onUpdatePin,
   editLandmarks = false,
   onToggleEditLandmarks,
+  onAutoCalibrateLandmarks,
+  onSmartAutoRigBones,
   showRigPins = false,
   placingRigPin = false,
   rigTargetPartId = 'auto',
@@ -1156,27 +1160,41 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
       { label: 'Tóc trái', color: '#4f46e5' },
       { label: 'Tóc phải', color: '#4f46e5' },
       { label: 'Ngực', color: '#be123c' },
+      { label: 'Eo (Hip)', color: '#9333ea' },
     ];
 
     const landmarkCard = onToggleEditLandmarks ? (
       <div className="rounded-lg border border-[#E4DFD5] bg-white p-2 space-y-1.5">
         <div className="flex items-center justify-between gap-1.5">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[#7A746C]">
-            Khớp gốc có sẵn (8 Pins)
+            Khớp gốc (9 Landmarks)
           </span>
-          <button
-            type="button"
-            onClick={onToggleEditLandmarks}
-            title="Bật để hiện toàn bộ 8 điểm Khớp gốc trên nhân vật và kéo chỉnh trực tiếp"
-            className={`h-6 inline-flex items-center gap-1 rounded-md px-2 text-[10.5px] font-semibold transition cursor-pointer ${
-              editLandmarks
-                ? 'bg-[#E85D2A] text-white'
-                : 'border border-[#DFD9CE] bg-[#FAF8F4] text-[#1A1917] hover:border-[#E85D2A]'
-            }`}
-          >
-            <Crosshair className="w-3 h-3 shrink-0" />
-            <span>{editLandmarks ? 'Đang hiện 8 Pin' : 'Hiện 8 Khớp gốc'}</span>
-          </button>
+          <div className="flex items-center gap-1">
+            {onAutoCalibrateLandmarks && (
+              <button
+                type="button"
+                onClick={onAutoCalibrateLandmarks}
+                title="Tự động căn lại toàn bộ 9 khớp gốc (gồm Eo/Ngực/Mắt/Miệng/Tóc) theo biên alpha thực tế"
+                className="h-6 inline-flex items-center gap-1 rounded-md border border-[#254EDB]/35 bg-[#EEF2FD] px-1.5 text-[10px] font-semibold text-[#254EDB] hover:bg-[#254EDB] hover:text-white transition cursor-pointer"
+              >
+                <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                <span>Tự căn</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onToggleEditLandmarks}
+              title="Bật để hiện toàn bộ 9 điểm Khớp gốc (gồm Khớp Eo) trên nhân vật và kéo chỉnh trực tiếp"
+              className={`h-6 inline-flex items-center gap-1 rounded-md px-2 text-[10.5px] font-semibold transition cursor-pointer ${
+                editLandmarks
+                  ? 'bg-[#E85D2A] text-white'
+                  : 'border border-[#DFD9CE] bg-[#FAF8F4] text-[#1A1917] hover:border-[#E85D2A]'
+              }`}
+            >
+              <Crosshair className="w-3 h-3 shrink-0" />
+              <span>{editLandmarks ? 'Đang hiện 9' : 'Chỉnh 9 Khớp'}</span>
+            </button>
+          </div>
         </div>
         {editLandmarks && (
           <div className="flex flex-wrap gap-1 pt-0.5">
@@ -1264,6 +1282,17 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
             </button>
           )}
         </div>
+        {onSmartAutoRigBones && (
+          <button
+            type="button"
+            onClick={onSmartAutoRigBones}
+            title="Tự động quét tay, đuôi, cánh, tai, ruy-băng, áo choàng chưa có xương và tạo chuỗi xương FK 2–3 khớp"
+            className="w-full h-7 inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/18 px-2 text-[10.5px] font-semibold text-emerald-700 transition cursor-pointer"
+          >
+            <Sparkles className="w-3 h-3 shrink-0" />
+            <span>Tự tạo Xương thông minh (Tay / Đuôi / Phụ kiện)</span>
+          </button>
+        )}
         {onChangeRigPinDragMode && pins.length > 0 && (
           <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-[#E4DFD5]/70">
             <span className="text-[10px] font-medium text-[#7A746C] shrink-0">Kéo khớp:</span>

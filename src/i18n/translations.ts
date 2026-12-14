@@ -128,6 +128,7 @@ export const TRANSLATIONS = {
     'pin.hairRootL': '左发根',
     'pin.hairRootR': '右发根',
     'pin.bustCenter': '胸部物理点',
+    'pin.waistPivot': '腰部枢纽',
 
     // Toasts
     'toast.restoredModel': '已自动恢复上次角色「{name}」',
@@ -519,6 +520,7 @@ export const TRANSLATIONS = {
     'pin.hairRootL': 'Left Hair Root',
     'pin.hairRootR': 'Right Hair Root',
     'pin.bustCenter': 'Bust Physics',
+    'pin.waistPivot': 'Waist Pivot',
 
     // Toasts
     'toast.restoredModel': 'Restored previous character "{name}"',
@@ -910,6 +912,7 @@ export const TRANSLATIONS = {
     'pin.hairRootL': '左髪の根元',
     'pin.hairRootR': '右髪の根元',
     'pin.bustCenter': '胸の物理点',
+    'pin.waistPivot': '腰の支点',
 
     // Toasts
     'toast.restoredModel': '前回のキャラクター「{name}」を復元しました',

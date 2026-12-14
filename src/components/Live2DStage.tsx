@@ -202,7 +202,8 @@ type LandmarkPinKey =
   | 'mouth'
   | 'hairRootL'
   | 'hairRootR'
-  | 'bustCenter';
+  | 'bustCenter'
+  | 'waistPivot';
 
 const LANDMARK_PINS: Array<{ key: LandmarkPinKey; labelKey: TranslationKey; color: string }> = [
   { key: 'headPivot', labelKey: 'pin.headPivot', color: '#e85d2a' },
@@ -213,6 +214,7 @@ const LANDMARK_PINS: Array<{ key: LandmarkPinKey; labelKey: TranslationKey; colo
   { key: 'hairRootL', labelKey: 'pin.hairRootL', color: '#4f46e5' },
   { key: 'hairRootR', labelKey: 'pin.hairRootR', color: '#4f46e5' },
   { key: 'bustCenter', labelKey: 'pin.bustCenter', color: '#be123c' },
+  { key: 'waistPivot', labelKey: 'pin.waistPivot', color: '#9333ea' },
 ];
 
 export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(function Live2DStage(
@@ -1510,6 +1512,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         next.mouth = { ...next.mouth, x: pt.x, y: pt.y };
       } else if (draggingPin === 'bustCenter') {
         next.bustCenter = { ...next.bustCenter, x: pt.x, y: pt.y };
+      } else if (draggingPin === 'waistPivot') {
+        next.waistPivot = { x: pt.x, y: pt.y };
       } else {
         next[draggingPin] = { x: pt.x, y: pt.y };
       }
@@ -1601,6 +1605,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     if (key === 'rightEye') return { x: lm.rightEye.x, y: lm.rightEye.y };
     if (key === 'mouth') return { x: lm.mouth.x, y: lm.mouth.y };
     if (key === 'bustCenter') return { x: lm.bustCenter.x, y: lm.bustCenter.y };
+    if (key === 'waistPivot') return lm.waistPivot ?? { x: 0.48, y: 0.8 };
     return lm[key];
   };
 

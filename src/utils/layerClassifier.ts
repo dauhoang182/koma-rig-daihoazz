@@ -1636,15 +1636,25 @@ function buildLandmarks(items: WorkingItem[], charBox: RectNorm, headBox: RectNo
         h: Math.max(0.1, charBox.h * 0.18),
       };
 
-  const waistPivot: Point2D = bodyBox
+  const lowerBodyItem =
+    pickPreferredItem(items, 'skirt_front') ??
+    pickPreferredItem(items, 'skirt_back');
+  const lowerBodyBox = lowerBodyItem ? normalizeBounds(lowerBodyItem.raw.bounds) : null;
+
+  const waistPivot: Point2D = lowerBodyBox
     ? {
-        x: bodyBox.x + bodyBox.w * 0.5,
-        y: clamp01(bodyBox.y + bodyBox.h * 0.72),
+        x: lowerBodyBox.x + lowerBodyBox.w * 0.5,
+        y: clamp01(lowerBodyBox.y + Math.min(0.045, lowerBodyBox.h * 0.14)),
       }
-    : {
-        x: headCenter.x,
-        y: clamp01(headPivot.y + charBox.h * 0.36),
-      };
+    : bodyBox
+      ? {
+          x: bodyBox.x + bodyBox.w * 0.5,
+          y: clamp01(bustCenter.y + (bodyBox.y + bodyBox.h - bustCenter.y) * 0.44),
+        }
+      : {
+          x: headCenter.x,
+          y: clamp01(headPivot.y + charBox.h * 0.36),
+        };
 
   const sideHairL =
     pickPreferredItem(items, 'twin_tail_l') ?? pickPreferredItem(items, 'sidelock_l');

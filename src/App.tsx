@@ -89,6 +89,10 @@ import { CreatorModal } from './components/CreatorModal';
 import { ApiSettingsModal } from './components/ApiSettingsModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { AudioTrimModal, type AudioTrimConfirmPayload } from './components/AudioTrimModal';
+import {
+  autoCalibrateModelLandmarks,
+  generateSmartBoneChains,
+} from './utils/smartAutoRig';
 import { HelpShortcutsModal } from './components/HelpShortcutsModal';
 import { PaintWorkspace } from './components/PaintWorkspace';
 import { AnimeLabPanel } from './components/AnimeLabPanel';
@@ -3159,6 +3163,50 @@ export default function App() {
     [pushRigEditUndo, schedulePersistModelEdit]
   );
 
+  const handleAutoCalibrateLandmarks = useCallback(() => {
+    const curr = modelRef.current;
+    const { landmarks: nextLm, updatedCount } = autoCalibrateModelLandmarks(curr);
+    pushRigEditUndo();
+    setModel((m) => {
+      const next: AvatarModel = {
+        ...m,
+        landmarks: nextLm,
+        parts: m.parts.map((p) => {
+          if (p.role === 'twin_tail_l') return { ...p, pivot: nextLm.hairRootL };
+          if (p.role === 'twin_tail_r') return { ...p, pivot: nextLm.hairRootR };
+          if (p.role === 'head_base' || p.role === 'body') return { ...p, pivot: nextLm.headPivot };
+          return p;
+        }),
+      };
+      schedulePersistModelEdit(next);
+      return next;
+    });
+    showToast(`Đã tự động căn chuẩn ${updatedCount} khớp gốc (gồm Khớp Eo / Hip)`);
+  }, [pushRigEditUndo, schedulePersistModelEdit, showToast]);
+
+  const handleSmartAutoRigBones = useCallback(() => {
+    const curr = modelRef.current;
+    const { newPins, riggedPartNames } = generateSmartBoneChains(curr);
+    if (newPins.length === 0) {
+      showToast('Chưa tìm thấy tay/đuôi/phụ kiện mới chưa có xương — bạn có thể chọn "Đặt vào:" để nối thủ công');
+      return;
+    }
+    pushRigEditUndo();
+    setModel((m) => {
+      const next: AvatarModel = {
+        ...m,
+        customPins: [...(m.customPins || []), ...newPins],
+      };
+      schedulePersistModelEdit(next);
+      return next;
+    });
+    setShowRigPins(true);
+    setSelectedPinId(newPins[0].id);
+    showToast(
+      `Đã tự tạo ${newPins.length} khớp xương cho ${riggedPartNames.length} bộ phận: ${riggedPartNames.slice(0, 3).join(', ')}${riggedPartNames.length > 3 ? '...' : ''}`
+    );
+  }, [pushRigEditUndo, schedulePersistModelEdit, showToast]);
+
   const handleRegeneratePart = useCallback(
     async (part: RigPart) => {
       const partLabel = getPartDisplayName(part);
@@ -3930,6 +3978,8 @@ export default function App() {
           onUpdatePin={handleUpdateRigPin}
           editLandmarks={settings.editLandmarks}
           onToggleEditLandmarks={() => toggleSetting('editLandmarks')}
+          onAutoCalibrateLandmarks={handleAutoCalibrateLandmarks}
+          onSmartAutoRigBones={handleSmartAutoRigBones}
           showRigPins={showRigPins}
           placingRigPin={placingRigPin}
           rigTargetPartId={rigTargetPartId}
