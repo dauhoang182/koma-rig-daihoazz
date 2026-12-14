@@ -66,6 +66,7 @@ export interface DeepInspectorPanelProps {
   onChangeRigTargetPartId?: (partId: string) => void;
   rigPinDragMode?: 'pose' | 'move';
   onChangeRigPinDragMode?: (mode: 'pose' | 'move') => void;
+  rigSavedAt?: number | null;
   onToggleShowRigPins?: () => void;
   onTogglePlacingRigPin?: () => void;
   onDeletePin?: (pinId: string) => void;
@@ -434,6 +435,7 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
   onChangeRigTargetPartId,
   rigPinDragMode = 'pose',
   onChangeRigPinDragMode,
+  rigSavedAt = null,
   onToggleShowRigPins,
   onTogglePlacingRigPin,
   onDeletePin,
@@ -1195,6 +1197,18 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
     const pinToolbar = (
       <div className="space-y-2">
         {landmarkCard}
+        {rigSavedAt !== null && (
+          <div className="flex items-center justify-between px-1 text-[10px]">
+            <span className="text-[#7A746C] font-medium">Trạng thái Rig</span>
+            <span
+              title={`Đã tự động lưu Rig cục bộ lúc ${new Date(rigSavedAt).toLocaleTimeString()}`}
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 px-2 py-0.5 text-[9.5px] font-semibold text-emerald-700"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              Đã lưu {new Date(rigSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            </span>
+          </div>
+        )}
         <div className="flex items-center gap-1.5">
           {onTogglePlacingRigPin && (
             <button

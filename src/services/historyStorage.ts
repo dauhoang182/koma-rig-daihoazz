@@ -1,7 +1,10 @@
 import type {
+  AvatarLandmarks,
   AvatarModel,
+  CustomRigPin,
   HistoryRecordMeta,
   HistorySourceType,
+  PartBlendMode,
   RigPart,
   UploadDraftRecord,
 } from '../types/rig';
@@ -526,4 +529,111 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// ============================================================================
+// Instant Synchronous Rig Overrides Backup (localStorage)
+// Preserves customPins (bones), landmarks & part meta across HMR / F5 / Builtin presets
+// ============================================================================
+
+const RIG_OVERRIDE_PREFIX = 'komarig_rig_overrides_v1:';
+
+interface SavedPartOverride {
+  id: string;
+  visible?: boolean;
+  zIndex?: number;
+  depth?: number;
+  opacity?: number;
+  blendMode?: PartBlendMode;
+  tint?: string;
+  physicsWeight?: number;
+  physicsScale?: RigPart['physicsScale'];
+  meshCols?: number;
+  meshRows?: number;
+}
+
+interface SavedRigOverridePayload {
+  updatedAt: number;
+  customPins?: CustomRigPin[];
+  landmarks?: AvatarLandmarks;
+  parts?: SavedPartOverride[];
+}
+
+export function saveRigOverridesSync(model: AvatarModel): number {
+  const now = Date.now();
+  if (typeof window === 'undefined' || !model?.id) return now;
+  try {
+    const payload: SavedRigOverridePayload = {
+      updatedAt: now,
+      customPins: (model.customPins || []).map((p) => ({
+        ...p,
+        partIds: [...p.partIds],
+      })),
+      landmarks: model.landmarks,
+      parts: model.parts.map((p) => ({
+        id: p.id,
+        visible: p.visible,
+        zIndex: p.zIndex,
+        depth: p.depth,
+        opacity: p.opacity,
+        blendMode: p.blendMode,
+        tint: p.tint,
+        physicsWeight: p.physicsWeight,
+        physicsScale: p.physicsScale,
+        meshCols: p.meshCols,
+        meshRows: p.meshRows,
+      })),
+    };
+    window.localStorage.setItem(`${RIG_OVERRIDE_PREFIX}${model.id}`, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota/private mode errors
+  }
+  return now;
+}
+
+export function applySavedRigOverrides(model: AvatarModel): AvatarModel {
+  if (typeof window === 'undefined' || !model?.id) return model;
+  try {
+    const raw = window.localStorage.getItem(`${RIG_OVERRIDE_PREFIX}${model.id}`);
+    if (!raw) return model;
+    const parsed = JSON.parse(raw) as SavedRigOverridePayload | null;
+    if (!parsed || typeof parsed !== 'object') return model;
+
+    const partMap = new Map<string, SavedPartOverride>();
+    if (Array.isArray(parsed.parts)) {
+      for (const p of parsed.parts) {
+        if (p && typeof p.id === 'string') partMap.set(p.id, p);
+      }
+    }
+
+    const nextParts =
+      partMap.size > 0
+        ? model.parts.map((p) => {
+            const ov = partMap.get(p.id);
+            if (!ov) return p;
+            return {
+              ...p,
+              ...(typeof ov.visible === 'boolean' ? { visible: ov.visible } : {}),
+              ...(typeof ov.zIndex === 'number' ? { zIndex: ov.zIndex } : {}),
+              ...(typeof ov.depth === 'number' ? { depth: ov.depth } : {}),
+              ...(typeof ov.opacity === 'number' ? { opacity: ov.opacity } : {}),
+              ...(ov.blendMode ? { blendMode: ov.blendMode } : {}),
+              ...(ov.tint !== undefined ? { tint: ov.tint } : {}),
+              ...(typeof ov.physicsWeight === 'number' ? { physicsWeight: ov.physicsWeight } : {}),
+              ...(ov.physicsScale !== undefined ? { physicsScale: ov.physicsScale } : {}),
+              ...(typeof ov.meshCols === 'number' ? { meshCols: ov.meshCols } : {}),
+              ...(typeof ov.meshRows === 'number' ? { meshRows: ov.meshRows } : {}),
+            };
+          })
+        : model.parts;
+
+    return {
+      ...model,
+      ...(Array.isArray(parsed.customPins) ? { customPins: parsed.customPins } : {}),
+      ...(parsed.landmarks ? { landmarks: parsed.landmarks } : {}),
+      parts: nextParts,
+    };
+  } catch {
+    return model;
+  }
 }

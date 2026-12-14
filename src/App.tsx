@@ -193,6 +193,7 @@ import {
   validatePartRegistration,
 } from './utils/partRegistration';
 import {
+  applySavedRigOverrides,
   clearAllHistory,
   deleteHistoryModel,
   deleteUploadDraft,
@@ -203,6 +204,7 @@ import {
   loadHistoryModel,
   renameHistoryModel,
   saveHistoryModel,
+  saveRigOverridesSync,
   saveUploadDraft,
   setActiveModelId,
 } from './services/historyStorage';
@@ -255,7 +257,9 @@ export default function App() {
     };
   }, [langMenuOpen, fileMenuOpen]);
 
-  const [model, setModel] = useState<AvatarModel>(DEFAULT_PRESET_MODEL);
+  const [model, setModel] = useState<AvatarModel>(() =>
+    applySavedRigOverrides(DEFAULT_PRESET_MODEL)
+  );
   const [params, setParams] = useState<RigParams>({ ...DEFAULT_RIG_PARAMS });
   const [liveParams, setLiveParams] = useState<RigParams>({ ...DEFAULT_RIG_PARAMS });
   const [activeExpression, setActiveExpression] = useState<ExpressionId>('normal');
@@ -504,7 +508,10 @@ export default function App() {
     loaded: LoadedAudioTrack;
   } | null>(null);
   const [macros, setMacros] = useState<SavedTimelineMacro[]>(() => loadTimelineMacros());
-  const [showRigPins, setShowRigPins] = useState<boolean>(false);
+  const [showRigPins, setShowRigPins] = useState<boolean>(
+    () => (applySavedRigOverrides(DEFAULT_PRESET_MODEL).customPins?.length ?? 0) > 0
+  );
+  const [rigSavedAt, setRigSavedAt] = useState<number | null>(null);
   const [placingRigPin, setPlacingRigPin] = useState<boolean>(false);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   // Pre-placement target part for Rig Bone/Pin: 'auto' (pick under cursor), 'all' (all parts), or specific part ID
@@ -768,16 +775,24 @@ export default function App() {
       if (savedActiveId) {
         const builtin = getBuiltinPresetById(savedActiveId);
         if (builtin) {
+          const hydratedBuiltin = applySavedRigOverrides(builtin);
           if (builtin.id !== DEFAULT_PRESET_MODEL.id) {
-            setModel(builtin);
+            setModel(hydratedBuiltin);
+          }
+          if ((hydratedBuiltin.customPins?.length ?? 0) > 0) {
+            setShowRigPins(true);
           }
           return;
         }
         const loaded = await loadHistoryModel(savedActiveId);
         if (cancelled) return;
         if (loaded) {
-          setModel(loaded);
-          showToast(t('toast.restoredModel', { name: loaded.name }));
+          const hydratedLoaded = applySavedRigOverrides(loaded);
+          setModel(hydratedLoaded);
+          if ((hydratedLoaded.customPins?.length ?? 0) > 0) {
+            setShowRigPins(true);
+          }
+          showToast(t('toast.restoredModel', { name: hydratedLoaded.name }));
         } else if (records.length > 0) {
           setActiveModelId(null);
         }
@@ -793,6 +808,9 @@ export default function App() {
 
   const schedulePersistModelEdit = useCallback(
     (updatedModel: AvatarModel) => {
+      // Always persist rig overrides (bones, landmarks, part meta) synchronously so HMR/F5/builtin presets NEVER lose work!
+      const savedTs = saveRigOverridesSync(updatedModel);
+      setRigSavedAt(savedTs);
       if (isBuiltinPresetId(updatedModel.id)) return;
       if (autoSaveTimerRef.current) {
         window.clearTimeout(autoSaveTimerRef.current);
@@ -801,6 +819,7 @@ export default function App() {
         try {
           await saveHistoryModel(updatedModel);
           await refreshHistoryLists();
+          setRigSavedAt(Date.now());
         } catch {
           // ignore background auto-save failure
         }
@@ -3343,9 +3362,13 @@ export default function App() {
           await refreshHistoryLists();
           return;
         }
-        applyModelToStage(loaded);
+        const hydrated = applySavedRigOverrides(loaded);
+        applyModelToStage(hydrated);
+        if ((hydrated.customPins?.length ?? 0) > 0) {
+          setShowRigPins(true);
+        }
         setHistoryOpen(false);
-        showToast(t('toast.switchedModel', { name: loaded.name }));
+        showToast(t('toast.switchedModel', { name: hydrated.name }));
       } catch {
         showToast(t('toast.loadHistoryFailed'));
       } finally {
@@ -3357,8 +3380,11 @@ export default function App() {
 
   const handleSelectPreset = useCallback(
     (presetId: string) => {
-      const target = getBuiltinPresetById(presetId) || DEFAULT_PRESET_MODEL;
+      const target = applySavedRigOverrides(getBuiltinPresetById(presetId) || DEFAULT_PRESET_MODEL);
       applyModelToStage(target);
+      if ((target.customPins?.length ?? 0) > 0) {
+        setShowRigPins(true);
+      }
       setHistoryOpen(false);
       showToast(
         t('toast.switchedPreset', { name: getPresetDisplayName(target.id, target.name) })
@@ -3825,6 +3851,7 @@ export default function App() {
           onChangeRigTargetPartId={setRigTargetPartId}
           rigPinDragMode={rigPinDragMode}
           onChangeRigPinDragMode={setRigPinDragMode}
+          rigSavedAt={rigSavedAt}
           onToggleShowRigPins={() => setShowRigPins((v) => !v)}
           onTogglePlacingRigPin={() => {
             setPlacingRigPin((v) => {
