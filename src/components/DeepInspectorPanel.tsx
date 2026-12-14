@@ -64,6 +64,8 @@ export interface DeepInspectorPanelProps {
   placingRigPin?: boolean;
   rigTargetPartId?: string;
   onChangeRigTargetPartId?: (partId: string) => void;
+  rigPinDragMode?: 'pose' | 'move';
+  onChangeRigPinDragMode?: (mode: 'pose' | 'move') => void;
   onToggleShowRigPins?: () => void;
   onTogglePlacingRigPin?: () => void;
   onDeletePin?: (pinId: string) => void;
@@ -430,6 +432,8 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
   placingRigPin = false,
   rigTargetPartId = 'auto',
   onChangeRigTargetPartId,
+  rigPinDragMode = 'pose',
+  onChangeRigPinDragMode,
   onToggleShowRigPins,
   onTogglePlacingRigPin,
   onDeletePin,
@@ -1246,6 +1250,37 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
             </button>
           )}
         </div>
+        {onChangeRigPinDragMode && pins.length > 0 && (
+          <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-[#E4DFD5]/70">
+            <span className="text-[10px] font-medium text-[#7A746C] shrink-0">Kéo khớp:</span>
+            <div className="inline-flex rounded-md bg-[#F5F2EB] border border-[#E4DFD5] p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => onChangeRigPinDragMode('pose')}
+                title="Kéo khớp trên sân khấu để xoay xương / diễn hoạt"
+                className={`px-2 py-0.5 rounded font-medium transition cursor-pointer ${
+                  rigPinDragMode === 'pose'
+                    ? 'bg-white text-[#254EDB] shadow-xs'
+                    : 'text-[#6D675F] hover:text-[#1A1917]'
+                }`}
+              >
+                Diễn hoạt
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeRigPinDragMode('move')}
+                title="Kéo bất kỳ khớp nào trên sân khấu để dời vị trí neo gốc (X, Y)"
+                className={`px-2 py-0.5 rounded font-medium transition cursor-pointer ${
+                  rigPinDragMode === 'move'
+                    ? 'bg-amber-500 text-white shadow-xs'
+                    : 'text-[#6D675F] hover:text-[#1A1917]'
+                }`}
+              >
+                Dời vị trí (X/Y)
+              </button>
+            </div>
+          </div>
+        )}
         {onChangeRigTargetPartId && sortedParts.length > 0 && (
           <div className="flex items-center gap-1.5 pt-1 border-t border-[#E4DFD5]/70">
             <span className="text-[10px] font-medium text-[#7A746C] shrink-0">Đặt vào:</span>

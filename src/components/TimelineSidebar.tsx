@@ -52,6 +52,8 @@ interface TimelineSidebarProps {
   parts?: RigPart[];
   rigTargetPartId?: string;
   onChangeRigTargetPartId?: (partId: string) => void;
+  rigPinDragMode?: 'pose' | 'move';
+  onChangeRigPinDragMode?: (mode: 'pose' | 'move') => void;
   onMirrorDuplicatePin?: (pinId: string) => void;
   onKeyPinToTimeline?: (pin: CustomRigPin) => void;
   onKeyPinChainToTimeline?: (pinId: string) => void;
@@ -107,6 +109,8 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
   parts,
   rigTargetPartId = 'auto',
   onChangeRigTargetPartId,
+  rigPinDragMode = 'pose',
+  onChangeRigPinDragMode,
   onMirrorDuplicatePin,
   onKeyPinToTimeline,
   onKeyPinChainToTimeline,
@@ -239,6 +243,36 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
               </button>
             </Tip>
           </div>
+
+          {onChangeRigPinDragMode && customPins.length > 0 && (
+            <div className="rounded-lg border border-[#E5E0D6] bg-white px-2 py-1.5 flex items-center justify-between gap-1.5">
+              <span className="text-[10px] font-medium text-[#6D675F] shrink-0">Kéo khớp:</span>
+              <div className="inline-flex rounded-md bg-[#F5F2EB] border border-[#E4DFD5] p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => onChangeRigPinDragMode('pose')}
+                  className={`px-2 py-0.5 rounded font-medium transition cursor-pointer ${
+                    rigPinDragMode === 'pose'
+                      ? 'bg-white text-[#254EDB] shadow-xs'
+                      : 'text-[#6D675F] hover:text-[#1A1917]'
+                  }`}
+                >
+                  Diễn hoạt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeRigPinDragMode('move')}
+                  className={`px-2 py-0.5 rounded font-medium transition cursor-pointer ${
+                    rigPinDragMode === 'move'
+                      ? 'bg-amber-500 text-white shadow-xs'
+                      : 'text-[#6D675F] hover:text-[#1A1917]'
+                  }`}
+                >
+                  Dời vị trí (X/Y)
+                </button>
+              </div>
+            </div>
+          )}
 
           {onChangeRigTargetPartId && parts && parts.length > 0 && (
             <div className="rounded-lg border border-[#E5E0D6] bg-white px-2 py-1.5 flex items-center gap-1.5">

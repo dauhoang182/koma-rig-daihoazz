@@ -167,10 +167,12 @@ interface Live2DStageProps {
   showRigPins?: boolean;
   placingRigPin?: boolean;
   rigTargetPartId?: string;
+  rigPinDragMode?: 'pose' | 'move';
+  onChangeRigPinDragMode?: (mode: 'pose' | 'move') => void;
   selectedPinId?: string | null;
   onSelectRigPin?: (pinId: string | null) => void;
   onPlaceRigPin?: (x: number, y: number, hitPart?: { id: string; name: string } | null) => void;
-  onUpdateRigPin?: (pinId: string, patch: Partial<CustomRigPin>) => void;
+  onUpdateRigPin?: (pinId: string, patch: Partial<CustomRigPin>, undoKey?: string) => void;
   onFinishPlacingRigPin?: () => void;
   showSafeFrame?: boolean;
   exportFraming?: RecordingFramingMode;
@@ -238,6 +240,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     showRigPins = false,
     placingRigPin = false,
     rigTargetPartId = 'auto',
+    rigPinDragMode = 'pose',
+    onChangeRigPinDragMode,
     selectedPinId = null,
     onSelectRigPin,
     onPlaceRigPin,
@@ -309,6 +313,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   const [draggingCustomPin, setDraggingCustomPin] = useState<{
     id: string;
     mode: 'pull' | 'anchor' | 'rotate' | 'aimParent';
+    undoKey: string;
     startX: number;
     startY: number;
     origValX: number;
@@ -317,12 +322,40 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     centerPxY?: number;
     parentId?: string;
     grandParentAngleRad?: number;
+    parentWorldAngleRad?: number;
   } | null>(null);
   const [placeHover, setPlaceHover] = useState<{
     nx: number;
     ny: number;
     partName: string | null;
   } | null>(null);
+
+  useEffect(() => {
+    if (!placingRigPin) setPlaceHover(null);
+  }, [placingRigPin]);
+
+  useEffect(() => {
+    const onBlur = () => {
+      setDraggingCustomPin(null);
+      setDraggingPin(null);
+      setPlaceHover(null);
+      dragStateRef.current.mode = 'none';
+      activeTouchesRef.current.clear();
+      pinchStateRef.current = null;
+    };
+    const onKeyDownCancelDrag = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        setDraggingCustomPin(null);
+        setDraggingPin(null);
+      }
+    };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('keydown', onKeyDownCancelDrag, true);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('keydown', onKeyDownCancelDrag, true);
+    };
+  }, []);
 
   const physicsRef = useRef(createInitialPhysicsState());
   const idleMicroWeightRef = useRef(1);
@@ -1386,7 +1419,11 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     // Track touch pointers for pinch-to-zoom & two-finger pan
     if (e.pointerType === 'touch') {
       activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+      try {
+        (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore synthetic/unsupported pointer capture
+      }
       if (activeTouchesRef.current.size === 2) {
         const pts = Array.from(activeTouchesRef.current.values());
         const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
@@ -1405,7 +1442,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       }
     }
 
-    if (e.button === 2) {
+    if (e.button === 2 || e.button === 1) {
+      e.preventDefault();
       dragStateRef.current = {
         mode: 'pan',
         startX: e.clientX,
@@ -1414,7 +1452,11 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         origPanX: camera.panX,
         origPanY: camera.panY,
       };
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      try {
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
     } else if (e.button === 0) {
       dragStateRef.current = {
         mode: 'look',
@@ -1525,14 +1567,21 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     }
   };
 
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.08 : 0.92;
-    setCamera((c) => ({
-      ...c,
-      zoom: Math.max(0.45, Math.min(2.6, Number((c.zoom * factor).toFixed(3)))),
-    }));
-  };
+  // Non-passive native wheel listener for smooth zoom without browser passive-event warnings
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.08 : 0.92;
+      setCamera((c) => ({
+        ...c,
+        zoom: Math.max(0.45, Math.min(2.6, Number((c.zoom * factor).toFixed(3)))),
+      }));
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   const bgClass =
     settings.background === 'chroma'
@@ -1564,7 +1613,6 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       onPointerLeave={handlePointerLeave}
-      onWheel={handleWheel}
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Subtle architectural drafting crop marks (hidden on chroma key) */}
@@ -1655,6 +1703,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           className={`absolute inset-0 z-30 ${placingRigPin || draggingCustomPin ? 'pointer-events-auto' : 'pointer-events-none'} ${placingRigPin ? 'cursor-crosshair' : ''}`}
           onPointerDown={(e) => {
             if (!placingRigPin || !onPlaceRigPin || !containerRef.current) return;
+            // Only left-click places a bone; right-click / middle-click bubbles to Stage pan!
+            if (e.button !== 0) return;
             e.stopPropagation();
             const pt = clientToNorm(e.clientX, e.clientY);
             const nx = Number(pt.x.toFixed(3));
@@ -1696,9 +1746,13 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             if (draggingCustomPin.mode === 'rotate') {
               const cxPx = draggingCustomPin.centerPxX ?? draggingCustomPin.startX;
               const cyPx = draggingCustomPin.centerPxY ?? draggingCustomPin.startY;
-              const angRad = Math.atan2(e.clientY - cyPx, e.clientX - cxPx);
-              const deg = Math.max(-90, Math.min(90, Math.round((angRad * 180) / Math.PI)));
-              onUpdateRigPin(draggingCustomPin.id, { rotDeg: deg });
+              let deltaRad =
+                Math.atan2(e.clientY - cyPx, e.clientX - cxPx) -
+                (draggingCustomPin.parentWorldAngleRad ?? 0);
+              while (deltaRad > Math.PI) deltaRad -= Math.PI * 2;
+              while (deltaRad < -Math.PI) deltaRad += Math.PI * 2;
+              const deg = Math.max(-90, Math.min(90, Math.round((deltaRad * 180) / Math.PI)));
+              onUpdateRigPin(draggingCustomPin.id, { rotDeg: deg }, draggingCustomPin.undoKey);
               return;
             }
 
@@ -1720,21 +1774,29 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                   aspect,
                   draggingCustomPin.grandParentAngleRad ?? 0
                 );
-                onUpdateRigPin(parentSolved.pin.id, { rotDeg: nextRot });
+                onUpdateRigPin(parentSolved.pin.id, { rotDeg: nextRot }, draggingCustomPin.undoKey);
               }
               return;
             }
 
             if (draggingCustomPin.mode === 'anchor') {
-              onUpdateRigPin(draggingCustomPin.id, {
-                x: Number(Math.max(0.02, Math.min(0.98, draggingCustomPin.origValX + dnx)).toFixed(3)),
-                y: Number(Math.max(0.02, Math.min(0.98, draggingCustomPin.origValY + dny)).toFixed(3)),
-              });
+              onUpdateRigPin(
+                draggingCustomPin.id,
+                {
+                  x: Number(Math.max(0.02, Math.min(0.98, draggingCustomPin.origValX + dnx)).toFixed(3)),
+                  y: Number(Math.max(0.02, Math.min(0.98, draggingCustomPin.origValY + dny)).toFixed(3)),
+                },
+                draggingCustomPin.undoKey
+              );
             } else {
-              onUpdateRigPin(draggingCustomPin.id, {
-                dx: Number(Math.max(-0.25, Math.min(0.25, draggingCustomPin.origValX + dnx)).toFixed(3)),
-                dy: Number(Math.max(-0.25, Math.min(0.25, draggingCustomPin.origValY + dny)).toFixed(3)),
-              });
+              onUpdateRigPin(
+                draggingCustomPin.id,
+                {
+                  dx: Number(Math.max(-0.25, Math.min(0.25, draggingCustomPin.origValX + dnx)).toFixed(3)),
+                  dy: Number(Math.max(-0.25, Math.min(0.25, draggingCustomPin.origValY + dny)).toFixed(3)),
+                },
+                draggingCustomPin.undoKey
+              );
             }
           }}
           onPointerLeave={() => {
@@ -1743,6 +1805,26 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           onPointerUp={() => setDraggingCustomPin(null)}
           onPointerCancel={() => setDraggingCustomPin(null)}
         >
+          {/* Subtle Move Position Mode banner when repositioning bones */}
+          {!placingRigPin && rigPinDragMode === 'move' && (model.customPins?.length ?? 0) > 0 && (
+            <div className="pointer-events-auto absolute top-3 sm:top-5 left-1/2 -translate-x-1/2 max-w-[92%] rounded-full border border-amber-400/60 bg-[#1A1917]/92 px-3.5 py-1 text-[11px] font-semibold text-amber-200 shadow-lg backdrop-blur-md flex items-center gap-2">
+              <span>Chế độ Dời vị trí khớp (X/Y) — kéo bất kỳ khớp nào để chỉnh tọa độ gốc</span>
+              {onChangeRigPinDragMode && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onChangeRigPinDragMode('pose');
+                  }}
+                  className="rounded-full bg-amber-500 hover:bg-amber-600 px-2 py-0.5 text-[10px] font-semibold text-white cursor-pointer"
+                >
+                  Về Diễn hoạt
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Clear status banner when placing / chaining bones */}
           {placingRigPin && (() => {
             const parentBone = selectedPinId
@@ -1921,7 +2003,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                             strokeLinejoin="round"
                             className="pointer-events-auto cursor-pointer"
                             onPointerDown={(e) => {
-                              if (placingRigPin) return;
+                              if (placingRigPin || e.button !== 0) return;
                               e.stopPropagation();
                               onSelectRigPin?.(parent.pin.id);
                             }}
@@ -1997,7 +2079,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                           style={{ left: originPos.left, top: originPos.top }}
                           title="Tâm neo gốc (kéo để dời vị trí khớp X/Y)"
                           onPointerDown={(e) => {
-                            if (placingRigPin) return;
+                            if (placingRigPin || e.button !== 0) return;
                             e.stopPropagation();
                             try {
                               e.currentTarget.setPointerCapture(e.pointerId);
@@ -2008,6 +2090,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                             setDraggingCustomPin({
                               id: pin.id,
                               mode: 'anchor',
+                              undoKey: `drag:pin:${pin.id}:${performance.now()}`,
                               startX: e.clientX,
                               startY: e.clientY,
                               origValX: pin.x,
@@ -2042,7 +2125,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                           }
                         }}
                         onPointerDown={(e) => {
-                          if (placingRigPin) return;
+                          if (placingRigPin || e.button !== 0) return;
                           e.stopPropagation();
                           try {
                             e.currentTarget.setPointerCapture(e.pointerId);
@@ -2050,10 +2133,12 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                             // ignore
                           }
                           onSelectRigPin?.(pin.id);
-                          if (e.altKey) {
+                          const dragUndoKey = `drag:pin:${pin.id}:${performance.now()}`;
+                          if (e.altKey || rigPinDragMode === 'move') {
                             setDraggingCustomPin({
                               id: pin.id,
                               mode: 'anchor',
+                              undoKey: dragUndoKey,
                               startX: e.clientX,
                               startY: e.clientY,
                               origValX: pin.x,
@@ -2066,6 +2151,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                             setDraggingCustomPin({
                               id: pin.id,
                               mode: 'aimParent',
+                              undoKey: dragUndoKey,
                               parentId: parentSolved.pin.id,
                               grandParentAngleRad: grandParentSolved?.worldAngleRad ?? 0,
                               startX: e.clientX,
@@ -2078,6 +2164,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                           setDraggingCustomPin({
                             id: pin.id,
                             mode: 'pull',
+                            undoKey: dragUndoKey,
                             startX: e.clientX,
                             startY: e.clientY,
                             origValX: pin.dx,
@@ -2122,6 +2209,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                                 onUpdateRigPin?.(pin.id, { rotDeg: 0 });
                               }}
                               onPointerDown={(e) => {
+                                if (e.button !== 0) return;
                                 e.stopPropagation();
                                 try {
                                   e.currentTarget.setPointerCapture(e.pointerId);
@@ -2138,12 +2226,14 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                                 setDraggingCustomPin({
                                   id: pin.id,
                                   mode: 'rotate',
+                                  undoKey: `drag:rot:${pin.id}:${performance.now()}`,
                                   startX: e.clientX,
                                   startY: e.clientY,
                                   origValX: pin.rotDeg || 0,
                                   origValY: 0,
                                   centerPxX,
                                   centerPxY,
+                                  parentWorldAngleRad: parentSolved?.worldAngleRad ?? 0,
                                 });
                               }}
                               onPointerUp={(e) => {
@@ -2197,6 +2287,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                 key={pin.key}
                 style={{ left: pos.left, top: pos.top }}
                 onPointerDown={(e) => {
+                  if (e.button !== 0) return;
                   e.stopPropagation();
                   setDraggingPin(pin.key);
                 }}

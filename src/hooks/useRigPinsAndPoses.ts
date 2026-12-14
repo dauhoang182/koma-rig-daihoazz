@@ -162,8 +162,8 @@ export function useRigPinsAndPoses(options: UseRigPinsAndPosesOptions) {
   );
 
   const handleUpdateRigPin = useCallback(
-    (pinId: string, patch: Partial<CustomRigPin>) => {
-      onBeforePinMutate?.(`pin:${pinId}`);
+    (pinId: string, patch: Partial<CustomRigPin>, undoKey?: string) => {
+      onBeforePinMutate?.(undoKey ?? `pin:${pinId}`);
       setModel((m) => {
         const next: AvatarModel = {
           ...m,

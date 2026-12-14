@@ -467,11 +467,12 @@ export default function App() {
 
   const pushRigEditUndo = useCallback((coalesceKey?: string) => {
     const now = performance.now();
+    const isDragSession = Boolean(coalesceKey && coalesceKey.startsWith('drag:'));
     if (
       coalesceKey &&
       rigUndoCoalesceRef.current &&
       rigUndoCoalesceRef.current.key === coalesceKey &&
-      now - rigUndoCoalesceRef.current.at < 450
+      (isDragSession || now - rigUndoCoalesceRef.current.at < 450)
     ) {
       rigUndoCoalesceRef.current.at = now;
       return;
@@ -508,6 +509,8 @@ export default function App() {
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   // Pre-placement target part for Rig Bone/Pin: 'auto' (pick under cursor), 'all' (all parts), or specific part ID
   const [rigTargetPartId, setRigTargetPartId] = useState<string>('auto');
+  // Stage drag mode for Rig Bones/Pins: 'pose' (rotate/pull) vs 'move' (reposition rest X/Y)
+  const [rigPinDragMode, setRigPinDragMode] = useState<'pose' | 'move'>('pose');
 
   // Decoupled Full-Width Bottom Timeline ('classic') is the default NLE standard; Portrait Split remains available
   const [timelineLayout, setTimelineLayout] = useState<TimelineLayoutMode>(() => {
@@ -3820,6 +3823,8 @@ export default function App() {
           placingRigPin={placingRigPin}
           rigTargetPartId={rigTargetPartId}
           onChangeRigTargetPartId={setRigTargetPartId}
+          rigPinDragMode={rigPinDragMode}
+          onChangeRigPinDragMode={setRigPinDragMode}
           onToggleShowRigPins={() => setShowRigPins((v) => !v)}
           onTogglePlacingRigPin={() => {
             setPlacingRigPin((v) => {
@@ -3909,6 +3914,8 @@ export default function App() {
         parts={model.parts}
         rigTargetPartId={rigTargetPartId}
         onChangeRigTargetPartId={setRigTargetPartId}
+        rigPinDragMode={rigPinDragMode}
+        onChangeRigPinDragMode={setRigPinDragMode}
         onMirrorDuplicatePin={handleMirrorDuplicatePin}
         onKeyPinToTimeline={handleKeyPinToTimeline}
         onKeyPinChainToTimeline={handleKeyPinChainToTimeline}
@@ -4983,6 +4990,8 @@ export default function App() {
                   parts={model.parts}
                   rigTargetPartId={rigTargetPartId}
                   onChangeRigTargetPartId={setRigTargetPartId}
+                  rigPinDragMode={rigPinDragMode}
+                  onChangeRigPinDragMode={setRigPinDragMode}
                   onMirrorDuplicatePin={handleMirrorDuplicatePin}
                   onKeyPinToTimeline={handleKeyPinToTimeline}
                   onKeyPinChainToTimeline={handleKeyPinChainToTimeline}
@@ -5314,6 +5323,8 @@ onUpdatePartTint={handleUpdatePartTint}
               showRigPins={(workspaceTab === 'studio' || workspaceTab === 'timeline') && showRigPins}
               placingRigPin={(workspaceTab === 'studio' || workspaceTab === 'timeline') && placingRigPin}
               rigTargetPartId={rigTargetPartId}
+              rigPinDragMode={rigPinDragMode}
+              onChangeRigPinDragMode={setRigPinDragMode}
               selectedPinId={selectedPinId}
               onSelectRigPin={setSelectedPinId}
               onPlaceRigPin={handlePlaceRigPin}
