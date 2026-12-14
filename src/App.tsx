@@ -506,6 +506,8 @@ export default function App() {
   const [showRigPins, setShowRigPins] = useState<boolean>(false);
   const [placingRigPin, setPlacingRigPin] = useState<boolean>(false);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  // Pre-placement target part for Rig Bone/Pin: 'auto' (pick under cursor), 'all' (all parts), or specific part ID
+  const [rigTargetPartId, setRigTargetPartId] = useState<string>('auto');
 
   // Decoupled Full-Width Bottom Timeline ('classic') is the default NLE standard; Portrait Split remains available
   const [timelineLayout, setTimelineLayout] = useState<TimelineLayoutMode>(() => {
@@ -815,6 +817,8 @@ export default function App() {
     handleDeleteRigPin,
     handleMirrorDuplicatePin,
     handleKeyPinToTimeline,
+    handleKeyPinChainToTimeline,
+    handleResetPinChain,
     handleSaveCustomExpression,
     handleApplyCustomExpression,
     handleClearCustomExpression,
@@ -833,6 +837,7 @@ export default function App() {
     setParams,
     setActiveExpression,
     selectedPinId,
+    rigTargetPartId,
     setSelectedPinId,
     setPlacingRigPin,
     setShowRigPins,
@@ -3813,6 +3818,8 @@ export default function App() {
           onToggleEditLandmarks={() => toggleSetting('editLandmarks')}
           showRigPins={showRigPins}
           placingRigPin={placingRigPin}
+          rigTargetPartId={rigTargetPartId}
+          onChangeRigTargetPartId={setRigTargetPartId}
           onToggleShowRigPins={() => setShowRigPins((v) => !v)}
           onTogglePlacingRigPin={() => {
             setPlacingRigPin((v) => {
@@ -3823,6 +3830,9 @@ export default function App() {
           }}
           onDeletePin={handleDeleteRigPin}
           onMirrorDuplicatePin={handleMirrorDuplicatePin}
+          onKeyPinToTimeline={handleKeyPinToTimeline}
+          onKeyPinChainToTimeline={handleKeyPinChainToTimeline}
+          onResetPinChain={handleResetPinChain}
           onUpdateAudioConfig={(patch) => setAudioConfig((prev) => ({ ...prev, ...patch }))}
           onReopenAudioTrim={handleReopenAudioTrim}
           className="flex flex-1 min-h-0 w-full bg-[#FAF8F4] flex-col"
@@ -3897,8 +3907,12 @@ export default function App() {
         onUpdateRigPin={handleUpdateRigPin}
         onDeleteRigPin={handleDeleteRigPin}
         parts={model.parts}
+        rigTargetPartId={rigTargetPartId}
+        onChangeRigTargetPartId={setRigTargetPartId}
         onMirrorDuplicatePin={handleMirrorDuplicatePin}
         onKeyPinToTimeline={handleKeyPinToTimeline}
+        onKeyPinChainToTimeline={handleKeyPinChainToTimeline}
+        onResetPinChain={handleResetPinChain}
         onSaveMacro={handleSaveMacro}
         onInsertMacro={handleInsertMacro}
         onDeleteMacro={handleDeleteMacro}
@@ -4967,8 +4981,12 @@ export default function App() {
                   onUpdateRigPin={handleUpdateRigPin}
                   onDeleteRigPin={handleDeleteRigPin}
                   parts={model.parts}
+                  rigTargetPartId={rigTargetPartId}
+                  onChangeRigTargetPartId={setRigTargetPartId}
                   onMirrorDuplicatePin={handleMirrorDuplicatePin}
                   onKeyPinToTimeline={handleKeyPinToTimeline}
+                  onKeyPinChainToTimeline={handleKeyPinChainToTimeline}
+                  onResetPinChain={handleResetPinChain}
                   onSaveMacro={handleSaveMacro}
                   onInsertMacro={handleInsertMacro}
                   onDeleteMacro={handleDeleteMacro}
@@ -5295,10 +5313,12 @@ onUpdatePartTint={handleUpdatePartTint}
               smartLinks={smartLinks}
               showRigPins={(workspaceTab === 'studio' || workspaceTab === 'timeline') && showRigPins}
               placingRigPin={(workspaceTab === 'studio' || workspaceTab === 'timeline') && placingRigPin}
+              rigTargetPartId={rigTargetPartId}
               selectedPinId={selectedPinId}
               onSelectRigPin={setSelectedPinId}
               onPlaceRigPin={handlePlaceRigPin}
               onUpdateRigPin={handleUpdateRigPin}
+              onFinishPlacingRigPin={() => setPlacingRigPin(false)}
               showSafeFrame={isTimelineContext && showSafeFrame}
               exportFraming={exportFraming}
               referenceBg={referenceBg}

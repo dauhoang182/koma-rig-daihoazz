@@ -34,6 +34,7 @@ import {
   createZoomPopClip,
 } from '../engine/timelineEngine';
 import { Tip } from './ui/Tip';
+import { buildPinTreeList, collectPinChainIds, isDescendantPin } from '../engine/pinChainSolver';
 
 interface TimelineSidebarProps {
   className?: string;
@@ -49,8 +50,12 @@ interface TimelineSidebarProps {
   showSafeFrame?: boolean;
   onToggleSafeFrame?: () => void;
   parts?: RigPart[];
+  rigTargetPartId?: string;
+  onChangeRigTargetPartId?: (partId: string) => void;
   onMirrorDuplicatePin?: (pinId: string) => void;
   onKeyPinToTimeline?: (pin: CustomRigPin) => void;
+  onKeyPinChainToTimeline?: (pinId: string) => void;
+  onResetPinChain?: (pinId: string) => void;
   macros: SavedTimelineMacro[];
   onChangeSnap: (snap: number) => void;
   onToggleAutoCreateClip: () => void;
@@ -100,8 +105,12 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
   showSafeFrame = false,
   onToggleSafeFrame,
   parts,
+  rigTargetPartId = 'auto',
+  onChangeRigTargetPartId,
   onMirrorDuplicatePin,
   onKeyPinToTimeline,
+  onKeyPinChainToTimeline,
+  onResetPinChain,
   macros,
   onChangeSnap,
   onToggleAutoCreateClip,
@@ -193,9 +202,29 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
                 }`}
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{placingRigPin ? 'Click lên sân khấu...' : 'Đặt Pin mới'}</span>
+                <span>
+                  {placingRigPin
+                    ? 'Đang nối xương...'
+                    : selectedPin
+                      ? 'Nối xương con'
+                      : 'Đặt xương gốc'}
+                </span>
               </button>
             </Tip>
+            {selectedPin && (
+              <Tip text="Bắt đầu một chuỗi xương gốc mới độc lập">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectRigPin(null);
+                    if (!placingRigPin) onTogglePlacingRigPin();
+                  }}
+                  className="px-2 py-1.5 rounded-lg border border-[#DFD9CE] bg-white text-[10.5px] font-medium text-[#5C5750] hover:text-[#1A1917] hover:border-[#254EDB]/40 transition cursor-pointer shrink-0"
+                >
+                  + Gốc mới
+                </button>
+              </Tip>
+            )}
             <Tip text="Hiện/ẩn các điểm Rig Pin trên sân khấu">
               <button
                 type="button"
@@ -211,25 +240,48 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
             </Tip>
           </div>
 
+          {onChangeRigTargetPartId && parts && parts.length > 0 && (
+            <div className="rounded-lg border border-[#E5E0D6] bg-white px-2 py-1.5 flex items-center gap-1.5">
+              <span className="text-[10px] font-medium text-[#6D675F] shrink-0">Đặt vào:</span>
+              <select
+                value={rigTargetPartId}
+                onChange={(e) => onChangeRigTargetPartId(e.target.value)}
+                title="Chọn trước bộ phận sẽ gắn xương khi click lên sân khấu"
+                className="flex-1 min-w-0 h-6 rounded border border-[#DFD9CE] bg-[#FAF8F4] px-1.5 text-[10.5px] text-[#1A1917] focus:outline-none focus:border-[#254EDB] cursor-pointer"
+              >
+                <option value="auto">Tự nhận theo điểm click</option>
+                <option value="all">Tất cả bộ phận</option>
+                {[...parts].sort((a, b) => b.zIndex - a.zIndex).map((part) => (
+                  <option key={part.id} value={part.id}>
+                    {part.name} (z:{part.zIndex})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {customPins.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[#D8D2C6] p-3 text-center text-[11px] text-[#8C867C]">
-              Chưa có Rig Pin nào
+              Chưa có Rig Xương nào
             </div>
           ) : (
             <div className="space-y-1">
-              {customPins.map((pin) => {
+              {buildPinTreeList(customPins).map(({ pin, depth }) => {
                 const active = pin.id === selectedPinId;
                 return (
                   <div
                     key={pin.id}
                     onClick={() => onSelectRigPin(pin.id)}
+                    style={depth > 0 ? { marginLeft: `${Math.min(depth, 4) * 10}px` } : undefined}
                     className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-1 text-[11px] cursor-pointer ${
                       active
                         ? 'border-[#254EDB] bg-[#EEF2FD] text-[#1E3A8A] font-semibold'
                         : 'border-[#E5E0D6] bg-white text-[#2A2825] hover:border-[#254EDB]/40'
                     }`}
                   >
-                    <span className="truncate">{pin.name}</span>
+                    <span className="truncate">
+                      {depth > 0 ? `↳ ${pin.name}` : `● ${pin.name}`}
+                    </span>
                     <div className="flex items-center gap-1 shrink-0">
                       {onMirrorDuplicatePin && (
                         <Tip text="Nhân bản Pin đối xứng Trái ↔ Phải">
@@ -282,6 +334,25 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
                 onChange={(e) => onUpdateRigPin(selectedPin.id, { name: e.target.value })}
                 className="w-full rounded border border-[#DFD9CE] px-2 py-1 text-[11px] font-semibold focus:outline-none focus:border-[#254EDB]"
               />
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-medium text-[#6D675F] shrink-0">Xương cha:</span>
+                <select
+                  value={selectedPin.parentPinId ?? ''}
+                  onChange={(e) =>
+                    onUpdateRigPin(selectedPin.id, { parentPinId: e.target.value || undefined })
+                  }
+                  className="flex-1 min-w-0 h-6 rounded border border-[#DFD9CE] bg-[#FAF8F4] px-1.5 text-[10.5px] text-[#1A1917] focus:outline-none focus:border-[#254EDB] cursor-pointer"
+                >
+                  <option value="">(Khớp gốc)</option>
+                  {customPins
+                    .filter((p) => !isDescendantPin(customPins, selectedPin.id, p.id))
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
               {(onMirrorDuplicatePin || onKeyPinToTimeline) && (
                 <div className="flex items-center gap-1.5">
                   {onMirrorDuplicatePin && (
@@ -298,15 +369,44 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onKeyPinToTimeline(selectedPin)}
-                      title="Chèn clip diễn hoạt Pin này tại vị trí playhead hiện tại"
+                      title="Chèn clip diễn hoạt khớp này tại vị trí playhead hiện tại"
                       className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-[#7C3AED]/35 bg-[#F5F3FF] hover:bg-[#EDE9FE] px-2 py-1 text-[10.5px] font-semibold text-[#6D28D9] transition cursor-pointer"
                     >
                       <KeyRound className="w-3 h-3" />
-                      <span>+ Key Pin</span>
+                      <span>+ Key khớp</span>
                     </button>
                   )}
                 </div>
               )}
+              {(onKeyPinChainToTimeline || onResetPinChain) &&
+                collectPinChainIds(customPins, selectedPin.id).length > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    {onKeyPinChainToTimeline && (
+                      <button
+                        type="button"
+                        onClick={() => onKeyPinChainToTimeline(selectedPin.id)}
+                        title="Gói toàn bộ chuỗi xương vào 1 Clip duy nhất tại Playhead"
+                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] px-2 py-1 text-[10.5px] font-semibold text-white transition cursor-pointer"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        <span>
+                          + Key chuỗi ({collectPinChainIds(customPins, selectedPin.id).length})
+                        </span>
+                      </button>
+                    )}
+                    {onResetPinChain && (
+                      <button
+                        type="button"
+                        onClick={() => onResetPinChain(selectedPin.id)}
+                        title="Đưa cả chuỗi xương về 0°"
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#DFD9CE] bg-[#FAF8F4] hover:border-[#254EDB]/40 hover:text-[#254EDB] px-2 py-1 text-[10.5px] font-medium text-[#5C5750] transition cursor-pointer shrink-0"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reset chuỗi</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               <div className="rounded bg-[#F7F4EE] px-2 py-1 space-y-1.5 text-[10px]">
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="text-[#5C5750] truncate">
@@ -367,11 +467,11 @@ export const TimelineSidebar: React.FC<TimelineSidebarProps> = ({
                 )}
               </div>
               {[
-                { label: 'Radius', key: 'radius' as const, min: 0.04, max: 0.35, step: 0.01, val: selectedPin.radius },
-                { label: 'Offset X', key: 'dx' as const, min: -0.15, max: 0.15, step: 0.005, val: selectedPin.dx },
-                { label: 'Offset Y', key: 'dy' as const, min: -0.15, max: 0.15, step: 0.005, val: selectedPin.dy },
-                { label: 'Rotate°', key: 'rotDeg' as const, min: -45, max: 45, step: 1, val: selectedPin.rotDeg },
+                { label: 'Radius', key: 'radius' as const, min: 0.04, max: 0.5, step: 0.01, val: selectedPin.radius },
+                { label: 'Xoay khớp (FK)°', key: 'rotDeg' as const, min: -90, max: 90, step: 1, val: selectedPin.rotDeg },
                 { label: 'Lò xo (Spring)', key: 'spring' as const, min: 0, max: 1, step: 0.05, val: selectedPin.spring ?? 0 },
+                { label: 'Offset X', key: 'dx' as const, min: -0.25, max: 0.25, step: 0.005, val: selectedPin.dx },
+                { label: 'Offset Y', key: 'dy' as const, min: -0.25, max: 0.25, step: 0.005, val: selectedPin.dy },
               ].map((s) => (
                 <div key={s.key}>
                   <div className="flex justify-between text-[10px] text-[#5C5750] mb-0.5">

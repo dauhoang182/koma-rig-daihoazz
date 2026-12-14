@@ -166,10 +166,12 @@ interface Live2DStageProps {
   smartLinks?: SmartLinkRule[];
   showRigPins?: boolean;
   placingRigPin?: boolean;
+  rigTargetPartId?: string;
   selectedPinId?: string | null;
   onSelectRigPin?: (pinId: string | null) => void;
   onPlaceRigPin?: (x: number, y: number, hitPart?: { id: string; name: string } | null) => void;
   onUpdateRigPin?: (pinId: string, patch: Partial<CustomRigPin>) => void;
+  onFinishPlacingRigPin?: () => void;
   showSafeFrame?: boolean;
   exportFraming?: RecordingFramingMode;
   referenceBg?: ReferenceBgConfig | null;
@@ -235,10 +237,12 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     smartLinks,
     showRigPins = false,
     placingRigPin = false,
+    rigTargetPartId = 'auto',
     selectedPinId = null,
     onSelectRigPin,
     onPlaceRigPin,
     onUpdateRigPin,
+    onFinishPlacingRigPin,
     showSafeFrame = false,
     exportFraming = 'full-stage',
     referenceBg = null,
@@ -1744,12 +1748,19 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             const parentBone = selectedPinId
               ? (model.customPins || []).find((p) => p.id === selectedPinId)
               : null;
+            const lockedPartName =
+              rigTargetPartId === 'all'
+                ? 'Tất cả bộ phận'
+                : rigTargetPartId !== 'auto'
+                  ? model.parts.find((p) => p.id === rigTargetPartId)?.name ?? null
+                  : null;
             return (
               <div className="pointer-events-auto absolute top-3 sm:top-5 left-1/2 -translate-x-1/2 max-w-[94%] rounded-full border border-[#E85D2A]/55 bg-[#1A1917]/94 px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-lg backdrop-blur-md flex items-center gap-2">
                 <span>
                   {parentBone
-                    ? `Đang nối xương từ "${parentBone.name}" · Click đặt khớp tiếp`
-                    : 'Click lên bộ phận để đặt khớp xương gốc mới'}
+                    ? `Đang nối xương từ "${parentBone.name}"`
+                    : 'Đặt khớp xương gốc mới'}
+                  {lockedPartName ? ` · Gắn vào: ${lockedPartName}` : ''}
                 </span>
                 {parentBone && onSelectRigPin && (
                   <button
@@ -1764,7 +1775,22 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                     Tách gốc mới
                   </button>
                 )}
-                <span className="text-[#FDBA74] text-[10px] font-normal">Esc: Xong</span>
+                {onFinishPlacingRigPin ? (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPlaceHover(null);
+                      onFinishPlacingRigPin();
+                    }}
+                    className="rounded-full bg-[#E85D2A] hover:bg-[#D4501F] px-2.5 py-0.5 text-[10px] font-semibold text-white cursor-pointer"
+                  >
+                    Xong (Esc)
+                  </button>
+                ) : (
+                  <span className="text-[#FDBA74] text-[10px] font-normal">Esc: Xong</span>
+                )}
               </div>
             );
           })()}
@@ -1810,11 +1836,19 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                   <div className="w-5 h-5 rounded-full border-2 border-[#E85D2A] bg-[#E85D2A]/18 shadow" />
                   <div className="absolute left-4 top-4 whitespace-nowrap rounded-md bg-[#1A1917]/94 border border-[#E85D2A]/50 px-2 py-0.5 text-[10px] font-mono text-white shadow-lg">
                     <span>({placeHover.nx.toFixed(2)}, {placeHover.ny.toFixed(2)})</span>
-                    {placeHover.partName && (
-                      <span className="ml-1.5 text-[#FDBA74] font-sans font-semibold">
-                        → {placeHover.partName}
-                      </span>
-                    )}
+                    {(() => {
+                      const label =
+                        rigTargetPartId === 'all'
+                          ? 'Tất cả bộ phận'
+                          : rigTargetPartId !== 'auto'
+                            ? model.parts.find((p) => p.id === rigTargetPartId)?.name ?? placeHover.partName
+                            : placeHover.partName;
+                      return label ? (
+                        <span className="ml-1.5 text-[#FDBA74] font-sans font-semibold">
+                          → {label}
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
               </>

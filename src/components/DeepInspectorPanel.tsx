@@ -24,7 +24,7 @@ import {
   type TimelineClip,
 } from '../engine/timelineEngine';
 import { useI18n } from '../i18n/I18nContext';
-import { buildPinTreeList, isDescendantPin } from '../engine/pinChainSolver';
+import { buildPinTreeList, collectPinChainIds, isDescendantPin } from '../engine/pinChainSolver';
 
 export interface AudioTrackClipConfig {
   startSec: number;
@@ -62,10 +62,15 @@ export interface DeepInspectorPanelProps {
   onToggleEditLandmarks?: () => void;
   showRigPins?: boolean;
   placingRigPin?: boolean;
+  rigTargetPartId?: string;
+  onChangeRigTargetPartId?: (partId: string) => void;
   onToggleShowRigPins?: () => void;
   onTogglePlacingRigPin?: () => void;
   onDeletePin?: (pinId: string) => void;
   onMirrorDuplicatePin?: (pinId: string) => void;
+  onKeyPinToTimeline?: (pin: CustomRigPin) => void;
+  onKeyPinChainToTimeline?: (pinId: string) => void;
+  onResetPinChain?: (pinId: string) => void;
   onUpdateAudioConfig?: (patch: Partial<AudioTrackClipConfig>) => void;
   onReopenAudioTrim?: () => void;
   className?: string;
@@ -423,10 +428,15 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
   onToggleEditLandmarks,
   showRigPins = false,
   placingRigPin = false,
+  rigTargetPartId = 'auto',
+  onChangeRigTargetPartId,
   onToggleShowRigPins,
   onTogglePlacingRigPin,
   onDeletePin,
   onMirrorDuplicatePin,
+  onKeyPinToTimeline,
+  onKeyPinChainToTimeline,
+  onResetPinChain,
   onUpdateAudioConfig,
   onReopenAudioTrim,
   className = '',
@@ -1236,6 +1246,25 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
             </button>
           )}
         </div>
+        {onChangeRigTargetPartId && sortedParts.length > 0 && (
+          <div className="flex items-center gap-1.5 pt-1 border-t border-[#E4DFD5]/70">
+            <span className="text-[10px] font-medium text-[#7A746C] shrink-0">Đặt vào:</span>
+            <select
+              value={rigTargetPartId}
+              onChange={(e) => onChangeRigTargetPartId(e.target.value)}
+              title="Chọn trước bộ phận sẽ gắn xương khi click lên sân khấu (hữu ích cho lớp nằm phía sau)"
+              className="flex-1 min-w-0 h-6 rounded border border-[#E4DFD5] bg-[#FAF8F4] px-1.5 text-[10.5px] text-[#1A1917] focus:outline-none focus:border-[#254EDB] cursor-pointer"
+            >
+              <option value="auto">Tự nhận theo điểm click</option>
+              <option value="all">Tất cả bộ phận</option>
+              {sortedParts.map((part) => (
+                <option key={part.id} value={part.id}>
+                  {getPartDisplayName(part)} (z:{part.zIndex})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
     );
 
@@ -1364,24 +1393,66 @@ export const DeepInspectorPanel: React.FC<DeepInspectorPanelProps> = ({
         </div>
 
         <div className="rounded-lg border border-[#E4DFD5] bg-white p-2 space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-1.5">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-[#7A746C]">
-              Điều chỉnh Pin
+              Điều chỉnh Xương
             </span>
-            {(Math.abs(selectedPin.dx) > 0.001 ||
-              Math.abs(selectedPin.dy) > 0.001 ||
-              Math.abs(selectedPin.rotDeg) > 0.1) && (
-              <button
-                type="button"
-                onClick={() => onUpdatePin?.(selectedPin.id, { dx: 0, dy: 0, rotDeg: 0 })}
-                title="Đưa Pin về đúng vị trí gốc (không biến dạng)"
-                className="h-5 inline-flex items-center gap-1 rounded border border-[#E4DFD5] bg-[#FAF8F4] px-1.5 text-[10px] font-medium text-[#5C5750] hover:text-[#1A1917] cursor-pointer"
-              >
-                <RotateCcw className="w-2.5 h-2.5" />
-                <span>Về gốc</span>
-              </button>
-            )}
+            <div className="flex items-center gap-1">
+              {(Math.abs(selectedPin.dx) > 0.001 ||
+                Math.abs(selectedPin.dy) > 0.001 ||
+                Math.abs(selectedPin.rotDeg) > 0.1) && (
+                <button
+                  type="button"
+                  onClick={() => onUpdatePin?.(selectedPin.id, { dx: 0, dy: 0, rotDeg: 0 })}
+                  title="Đưa khớp này về 0°"
+                  className="h-5 inline-flex items-center gap-1 rounded border border-[#E4DFD5] bg-[#FAF8F4] px-1.5 text-[10px] font-medium text-[#5C5750] hover:text-[#1A1917] cursor-pointer"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  <span>Về gốc</span>
+                </button>
+              )}
+              {onResetPinChain && collectPinChainIds(pins, selectedPin.id).length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => onResetPinChain(selectedPin.id)}
+                  title="Đưa toàn bộ các khớp trong chuỗi xương này về 0°"
+                  className="h-5 inline-flex items-center gap-1 rounded border border-[#E4DFD5] bg-[#FAF8F4] px-1.5 text-[10px] font-medium text-[#5C5750] hover:text-[#254EDB] cursor-pointer"
+                >
+                  <span>Reset chuỗi</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {(onKeyPinToTimeline || onKeyPinChainToTimeline) && (() => {
+            const chainLen = collectPinChainIds(pins, selectedPin.id).length;
+            return (
+              <div className="flex items-center gap-1.5">
+                {onKeyPinToTimeline && (
+                  <button
+                    type="button"
+                    onClick={() => onKeyPinToTimeline(selectedPin)}
+                    title="Chèn Clip diễn hoạt khớp này tại Playhead hiện tại trên Timeline"
+                    className="flex-1 h-7 inline-flex items-center justify-center gap-1 rounded-lg border border-[#7C3AED]/35 bg-[#F5F3FF] hover:bg-[#EDE9FE] px-2 text-[10.5px] font-semibold text-[#6D28D9] transition cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>+ Key khớp</span>
+                  </button>
+                )}
+                {onKeyPinChainToTimeline && chainLen > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onKeyPinChainToTimeline(selectedPin.id)}
+                    title={`Gói toàn bộ chuỗi ${chainLen} khớp vào 1 Clip duy nhất tại Playhead`}
+                    className="flex-1 h-7 inline-flex items-center justify-center gap-1 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] px-2 text-[10.5px] font-semibold text-white transition cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>+ Key chuỗi ({chainLen})</span>
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           <CompactSlider
             label="Vùng kéo"

@@ -620,6 +620,28 @@ export function createPinClip(
   };
 }
 
+export function createPinChainClip(
+  startSec: number,
+  pinOffsets: Record<string, PinOffsetOverride>,
+  label?: string,
+  durationSec = 0.85
+): TimelineClip {
+  const cloned: Record<string, PinOffsetOverride> = {};
+  for (const [id, off] of Object.entries(pinOffsets)) {
+    cloned[id] = { ...off };
+  }
+  return {
+    id: uid('pin'),
+    label: label ?? 'Bone Chain Motion',
+    color: '#7C3AED',
+    startSec: Number(startSec.toFixed(2)),
+    endSec: Number((startSec + durationSec).toFixed(2)),
+    curve: 'peak',
+    params: {},
+    pinOffsets: cloned,
+  };
+}
+
 export function createPopClip(startSec: number): TimelineClip {
   return {
     id: uid('pop'),

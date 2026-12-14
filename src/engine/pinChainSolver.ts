@@ -267,3 +267,39 @@ export function computeParentRotForChildAim(
   const deg = (deltaRad * 180) / Math.PI;
   return Math.max(-90, Math.min(90, Number(deg.toFixed(1))));
 }
+
+/**
+ * Collect all pin IDs belonging to the same connected bone chain (root + all descendants)
+ * containing `pinId`, in root-to-leaf order.
+ */
+export function collectPinChainIds(pins: CustomRigPin[], pinId: string): string[] {
+  const byId = new Map<string, CustomRigPin>();
+  const childrenMap = new Map<string, string[]>();
+  for (const p of pins) byId.set(p.id, p);
+  for (const p of pins) {
+    if (p.parentPinId && p.parentPinId !== p.id && byId.has(p.parentPinId)) {
+      const list = childrenMap.get(p.parentPinId);
+      if (list) list.push(p.id);
+      else childrenMap.set(p.parentPinId, [p.id]);
+    }
+  }
+  // Walk up to root
+  let rootId = pinId;
+  let guard = 0;
+  while (guard < 16) {
+    const p = byId.get(rootId);
+    if (!p?.parentPinId || !byId.has(p.parentPinId) || p.parentPinId === rootId) break;
+    rootId = p.parentPinId;
+    guard++;
+  }
+  const out: string[] = [];
+  const visited = new Set<string>();
+  const dfs = (id: string) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    out.push(id);
+    for (const childId of childrenMap.get(id) || []) dfs(childId);
+  };
+  if (byId.has(rootId)) dfs(rootId);
+  return out;
+}
