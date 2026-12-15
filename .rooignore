@@ -1,0 +1,11 @@
+# Roo Code ignore rules (prevent token waste on local Qwen4 & cloud DeepSeek)
+node_modules/
+dist/
+package-lock.json
+.env
+docs/screenshots/
+*.mp4
+*.mov
+*.mkv
+*.psd
+*.zip
