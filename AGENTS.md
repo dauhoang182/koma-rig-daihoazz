@@ -1,30 +1,48 @@
-# AGENTS.md — KomaRig Local Coding Guidelines (64K Context Optimized)
+# AGENTS.md — KomaRig Multi-Agent Guide (DeepSeek Cloud + Qwen4 Local)
 
-## Project Overview
-- **KomaRig** (`koma-rig`): React + TypeScript + Vite 2D puppet rigging & animation studio, with Express backend (`server/`) and Cloudflare Worker (`worker/`).
-- **Shell**: Windows PowerShell 5.1 (use PowerShell syntax, not bash `&&` / `head` / `sed`).
+## 1. Tech Stack & Environment
+- **App**: **KomaRig** (`koma-rig`) — 2D puppet rigging, Live2D-style mesh/physics stage, paint/inpaint workspace, timeline animation & rig export studio.
+- **Stack**: React 19 + TypeScript 7 + Vite 8 + Tailwind CSS v4 (`@tailwindcss/vite`) + `lucide-react` + `ag-psd` + `jszip` + `@google/genai`, Express 5 (`server/`), Cloudflare Worker (`worker/`).
+- **OS / Shell**: Windows PowerShell 5.1. Always use PowerShell syntax (`;`, `Select-String`, `Select-Object -First 40`), NEVER bash (`&&`, `head`, `sed`, `grep`).
 
-## Quick Repo Map (Go straight to the right file)
-- `src/App.tsx` (6.4k lines): Main app shell, global state, workspace routing.
-- `src/components/Live2DStage.tsx` (2.3k) + `src/engine/live2dRenderer.ts` (2.3k): 2D puppet canvas rendering, camera, landmarks, post-FX.
+## 2. Multi-Agent Handoff Protocol (Roo Code)
+- **Orchestrator / Architect / Debug (DeepSeek Cloud)**:
+  - Own architecture, cross-module debugging, and planning.
+  - Break larger features into **small subtasks (1–3 files each)** before delegating to `Code` (Qwen4 Local).
+  - Every subtask brief handed to `Code` MUST specify: (1) exact file path(s), (2) target symbol/function or line range, (3) exact expected behavior, and (4) out-of-scope boundaries.
+- **Code / Ask (Qwen4-35B-A3B Local — 64K Context, Vision-enabled)**:
+  - Own scoped implementation, UI tweaks, i18n updates, helper functions, and UI screenshot inspection.
+  - Stay strictly within the assigned subtask (1–3 files, minimal diff, no unrelated refactoring).
+  - After editing, run `typecheck` and return a concise summary (files changed + check status) to `Orchestrator`.
+  - **Escalation rule**: If a bug persists after 2 fix attempts or requires redesigning >3 coupled modules, stop and report the exact error/findings back to `Orchestrator` for `Debug`/`Architect` to handle.
+
+## 3. Quick Repo Map (Go straight to the right file)
+- `src/App.tsx` (6.4k lines): Main app shell, global state, `localStorage` persistence, workspace routing.
+- `src/components/Live2DStage.tsx` (2.3k) + `src/engine/live2dRenderer.ts` (2.3k): 2D puppet canvas rendering, camera, landmarks, anime post-FX.
 - `src/components/TimelinePanel.tsx` (4.3k) + `src/engine/timelineEngine.ts`: Keyframes, playback, curves, audio sync.
-- `src/components/PaintWorkspace.tsx` (3.5k) + `src/engine/paintCanvasEngine.ts`: Brush/inpaint/mask canvas workspace.
-- `src/components/ParamSidebar.tsx` (1.9k) + `src/components/DeepInspectorPanel.tsx` (1.8k): Rig parameters, physics, inspector UI.
-- `src/engine/`: `physics.ts`, `pinChainSolver.ts`, `idleChoreographer.ts`, `audioTimeline.ts`, `presets.ts`.
-- `src/utils/`: `smartAutoRig.ts`, `layerClassifier.ts` (2.0k), `psdImporter.ts`, `exporter.ts`, `animatedExporter.ts`, `projectBundle.ts`.
-- `src/types/rig.ts`: Core TypeScript interfaces.
-- `src/i18n/translations.ts`: Localization strings.
-- `server/index.ts`, `server/nanoBanana.ts` (2.1k), `worker/index.ts`: Backend & Cloudflare Worker.
+- `src/components/PaintWorkspace.tsx` (3.5k) + `src/engine/paintCanvasEngine.ts`: Brush, mask & inpaint canvas workspace.
+- `src/components/ParamSidebar.tsx` (1.9k) + `src/components/DeepInspectorPanel.tsx` (1.8k): Rig parameters, physics sliders, inspector UI.
+- `src/components/CreatorModal.tsx` (1.3k), `DeliverWorkspace.tsx`, `AnimeLabPanel.tsx`, `PartsLayerRail.tsx`, `XYJoystickPad.tsx`.
+- `src/engine/`: `physics.ts`, `pinChainSolver.ts`, `idleChoreographer.ts`, `audioTimeline.ts`, `presets.ts`, `localDecomposer.ts`.
+- `src/utils/`: `smartAutoRig.ts`, `layerClassifier.ts` (2.0k), `psdImporter.ts`, `exporter.ts`, `animatedExporter.ts`, `projectBundle.ts`, `videoToRig.ts`.
+- `src/types/rig.ts`: Core shared TypeScript interfaces (check here before adding new state fields).
+- `src/i18n/translations.ts`: Localization dictionary (keep all language keys in sync when adding UI labels).
+- `server/index.ts`, `server/nanoBanana.ts` (2.1k), `worker/index.ts`: Express backend & Cloudflare Worker.
 
-## Strict Context & Anti-Bottleneck Rules (MANDATORY)
+## 4. KomaRig Coding Conventions
+- **Types**: Keep strict TypeScript passing (`npm run typecheck`). Reuse interfaces from `src/types/rig.ts`.
+- **i18n**: Never hardcode new visible UI text if existing components use `t(...)`; add keys to `src/i18n/translations.ts`.
+- **Backward Compatibility**: When adding persisted rig/viewer settings, always provide safe defaults so existing `localStorage` / saved rig bundles still load cleanly.
+- **UI**: Use Tailwind CSS v4 utilities and `lucide-react` icons matching the existing dark studio theme.
+
+## 5. Strict Context & Anti-Bottleneck Rules (MANDATORY)
 1. **NEVER read or scan**: `node_modules/`, `dist/`, `package-lock.json`, `.env`, `docs/screenshots/`, or binary files (`*.mp4`, `*.psd`, `*.png`).
 2. **NEVER read whole large files** (`App.tsx`, `TimelinePanel.tsx`, `PaintWorkspace.tsx`, `live2dRenderer.ts`, `Live2DStage.tsx`, `nanoBanana.ts`, `layerClassifier.ts`, `ParamSidebar.tsx`, `DeepInspectorPanel.tsx`, `CreatorModal.tsx`, `translations.ts`).
-3. **Search first, read slices only**: Always locate exact line numbers first (e.g. `Select-String -Path src\App.tsx -Pattern "mySymbol"`), then read **at most 120–150 lines** around the match.
-4. **Cap command output**: Never dump full logs. Pipe verbose output with `| Select-Object -First 40`.
-5. **Small, focused diffs**: Touch **1–3 files per task** only. Do not refactor unrelated code.
+3. **Search first, read slices only**: Locate exact line numbers first (e.g. `Select-String -Path src\App.tsx -Pattern "mySymbol"`), then read **at most 120–150 lines** around the match.
+4. **Cap command output**: Never dump full logs; pipe verbose output with `| Select-Object -First 40`.
 
-## Verification
-- After edits, verify with:
+## 6. Verification & Git Safety
+- Verify edits with:
   - `npm run typecheck 2>&1 | Select-Object -First 40`
   - `npm run build 2>&1 | Select-Object -First 40`
-- Keep changes clean on a dedicated git branch (`test/qwen4-local` or feature branch).
+- Work on dedicated git branches (e.g. `test/qwen4-local`) and keep diffs clean and reviewable.
