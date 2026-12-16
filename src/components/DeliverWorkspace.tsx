@@ -6,6 +6,7 @@ import {
   Cpu,
   Download,
   Film,
+  FileImage,
   Flame,
   FolderOutput,
   Images,
@@ -29,7 +30,7 @@ import type { ExportResolutionPreset, RecordingFramingMode } from '../utils/stag
 import type { LintIssue, LintReport } from '../utils/animationLinter';
 import type { FfmpegStatus } from '../utils/ffmpegBridge';
 
-export type DeliverExportMode = 'video' | 'png-seq' | 'png-folder' | 'gif' | 'webp';
+export type DeliverExportMode = 'video' | 'png-seq' | 'png-folder' | 'gif' | 'webp' | 'psd';
 
 export interface DeliverWorkspaceProps {
   durationSec: number;
@@ -62,7 +63,7 @@ export interface DeliverWorkspaceProps {
   ffmpegStatus: FfmpegStatus | null;
   isTimelineRecording: boolean;
   pngExportProgress: string | null;
-  onExportNow: (mode: 'video' | 'alpha' | 'png-seq' | 'png-folder' | 'gif' | 'webp') => void;
+  onExportNow: (mode: 'video' | 'alpha' | 'png-seq' | 'png-folder' | 'gif' | 'webp' | 'psd') => void;
   onAddWorkAreaToBatch: () => void;
   onRemoveBatchShot: (id: string) => void;
   onUpdateBatchShotFormat: (id: string, format: BatchExportShot['format']) => void;
@@ -120,6 +121,14 @@ const EXPORT_PRESETS: ExportPresetMeta[] = [
     specText: 'GIF · 256c',
     tooltip: 'Xuất ảnh động GIF 256 màu tương thích mọi nền tảng chat & web',
     icon: Layers,
+  },
+  {
+    id: 'psd',
+    label: 'PSD',
+    badge: 'Layers',
+    specText: 'PSD · Layers',
+    tooltip: 'Xuất file Photoshop PSD với các lớp riêng biệt cho từng bộ phận nhân vật',
+    icon: FileImage,
   },
 ];
 

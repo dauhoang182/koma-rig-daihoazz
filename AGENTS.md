@@ -10,6 +10,7 @@
   - Own architecture, cross-module debugging, and planning.
   - Break larger features into **small subtasks (1–3 files each)** before delegating to `Code` (Qwen4 Local).
   - Every subtask brief handed to `Code` MUST specify: (1) exact file path(s), (2) target symbol/function or line range, (3) exact expected behavior, and (4) out-of-scope boundaries.
+  - **Concise Output (Save Output Tokens)**: Keep briefs (`<= 150` words) and final replies ultra-short (3–5 bullets max, no filler/pleasantries, never paste edited code back into chat). Always prefer `apply_diff` over rewriting whole files.
 - **Code / Ask (Qwen4-35B-A3B Local — 64K Context, Vision-enabled)**:
   - Own scoped implementation, UI tweaks, i18n updates, helper functions, and UI screenshot inspection.
   - Stay strictly within the assigned subtask (1–3 files, minimal diff, no unrelated refactoring).
@@ -24,7 +25,8 @@
 - `src/components/ParamSidebar.tsx` (1.9k) + `src/components/DeepInspectorPanel.tsx` (1.8k): Rig parameters, physics sliders, inspector UI.
 - `src/components/CreatorModal.tsx` (1.3k), `DeliverWorkspace.tsx`, `AnimeLabPanel.tsx`, `PartsLayerRail.tsx`, `XYJoystickPad.tsx`.
 - `src/engine/`: `physics.ts`, `pinChainSolver.ts`, `idleChoreographer.ts`, `audioTimeline.ts`, `presets.ts`, `localDecomposer.ts`.
-- `src/utils/`: `smartAutoRig.ts`, `layerClassifier.ts` (2.0k), `psdImporter.ts`, `exporter.ts`, `animatedExporter.ts`, `projectBundle.ts`, `videoToRig.ts`.
+- `src/utils/`: `smartAutoRig.ts`, `layerClassifier.ts` (2.0k), `psdImporter.ts`, `psdExporter.ts` (PSD export + output directory handle), `liveSourceWatcher.ts` (has `writePsdFromModel` for overwriting original PSD), `exporter.ts`, `animatedExporter.ts`, `projectBundle.ts`, `videoToRig.ts`.
+- `src/services/historyStorage.ts`: IndexedDB store `psd_handles` for persisting PSD file handles.
 - `src/types/rig.ts`: Core shared TypeScript interfaces (check here before adding new state fields).
 - `src/i18n/translations.ts`: Localization dictionary (keep all language keys in sync when adding UI labels).
 - `server/index.ts`, `server/nanoBanana.ts` (2.1k), `worker/index.ts`: Express backend & Cloudflare Worker.
@@ -42,7 +44,14 @@
 4. **Cap command output**: Never dump full logs; pipe verbose output with `| Select-Object -First 40`.
 
 ## 6. Verification & Git Safety
-- Verify edits with:
+- **MANDATORY after ANY frontend edit**: Always run BOTH `typecheck` AND `build` before reporting done — the user runs KomaRig via `Chay_KomaRig.bat` (`http://localhost:3001`, which serves the compiled `dist/` folder), so edits will NOT appear in the browser until `npm run build` completes!
   - `npm run typecheck 2>&1 | Select-Object -First 40`
   - `npm run build 2>&1 | Select-Object -First 40`
+- **Anti-False-Pass & Adversarial Review**: Never swallow real logic errors with silent `try/catch` fallbacks or assume data shapes without reading the producer first (e.g., verify `psdImporter.ts` coordinate conventions before editing `psdExporter.ts`). Cross-IDE audits must inspect raw `git diff` (not just `HANDOFF.md`) for shared-state/ref/F5 edge cases.
+- **PSD / File System Access API**: Test on Chromium (Firefox/Safari fallback to download).
 - Work on dedicated git branches (e.g. `test/qwen4-local`) and keep diffs clean and reviewable.
+
+## 7. Cross-IDE Handoff Protocol (Antigravity <-> VS Code Roo Code)
+- **At session start**: Always read `HANDOFF.md` and run `git log -n 5 --oneline` first to pick up the latest context from the other IDE/agent.
+- **At milestone end**: Update `HANDOFF.md` (keep it <= 80 lines: move finished tasks to *Completed*, update *To-Do*, *Decisions*, and *Shared Touchpoints* for smoke testing) and commit cleanly on the working branch.
+- Never edit code concurrently from both Antigravity and VS Code at the same time.

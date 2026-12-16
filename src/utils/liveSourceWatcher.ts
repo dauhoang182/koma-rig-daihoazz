@@ -5,6 +5,7 @@ import {
   type FileSystemDirectoryHandleLike,
   type FileSystemFileHandleLike,
 } from './psdImporter';
+import { exportPsdFromModel } from './psdExporter';
 
 export type LiveSourceTarget =
   | { kind: 'psd'; label: string; handle: FileSystemFileHandleLike }
@@ -570,6 +571,80 @@ export class LiveSourceWatcher {
       // Refresh cached folder signatures so Live Watcher does not trigger a redundant self-reload
       this.lastFolderSigs = await collectFolderSignatures(target.handle);
       return fileName;
+    } finally {
+      if (wasWatching && !this.disposed) this.resume();
+    }
+  }
+
+  /**
+   * Write the current model back to the original PSD file handle.
+   * Only works when the watcher target is a PSD file and the handle supports createWritable.
+   * Returns { written: true } on success, or { written: false, reason } on failure (never throws).
+   * After a successful write, the watcher's baseline signature is updated so the poll loop
+   * does not trigger a redundant self-reload.
+   */
+  public async writePsdFromModel(
+    model: AvatarModel
+  ): Promise<{ written: boolean; reason?: string }> {
+    const target = this.options.target;
+    if (target.kind !== 'psd') {
+      return { written: false, reason: 'unsupported' };
+    }
+
+    const handle = target.handle as FileSystemFileHandleLike & {
+      createWritable?: () => Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>;
+      queryPermission?: (descriptor: { mode: 'readwrite' }) => Promise<PermissionState>;
+      requestPermission?: (descriptor: { mode: 'readwrite' }) => Promise<PermissionState>;
+    };
+
+    if (typeof handle.createWritable !== 'function') {
+      return { written: false, reason: 'unsupported' };
+    }
+
+    // Permission check
+    try {
+      if (typeof handle.queryPermission === 'function') {
+        const perm = await handle.queryPermission({ mode: 'readwrite' });
+        if (perm !== 'granted') {
+          if (typeof handle.requestPermission === 'function') {
+            const newPerm = await handle.requestPermission({ mode: 'readwrite' });
+            if (newPerm !== 'granted') {
+              return { written: false, reason: 'permission-denied' };
+            }
+          } else {
+            return { written: false, reason: 'permission-denied' };
+          }
+        }
+      }
+    } catch {
+      return { written: false, reason: 'permission-denied' };
+    }
+
+    // Pause polling while writing to avoid racing with checkForChanges
+    const wasWatching = this.watching;
+    if (wasWatching) this.pause();
+
+    try {
+      const blob = await exportPsdFromModel(model);
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+
+      // Update baseline signature so the watcher does not self-reload after our own write
+      const file = await handle.getFile();
+      this.lastPsdSig = `${file.lastModified}:${file.size}`;
+
+      return { written: true };
+    } catch (err: unknown) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      // Map common DOMException names to stable reason codes
+      if (error.name === 'NotAllowedError') {
+        return { written: false, reason: 'permission-denied' };
+      }
+      if (error.name === 'AbortError') {
+        return { written: false, reason: 'aborted' };
+      }
+      return { written: false, reason: error.message };
     } finally {
       if (wasWatching && !this.disposed) this.resume();
     }

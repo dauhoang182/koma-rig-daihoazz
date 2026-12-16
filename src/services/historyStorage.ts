@@ -10,10 +10,11 @@ import type {
 } from '../types/rig';
 
 const DB_NAME = 'komarig_atelier_history_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_META = 'models_meta';
 const STORE_PAYLOAD = 'models_payload';
 const STORE_DRAFTS = 'upload_drafts';
+const STORE_PSD_HANDLES = 'psd_handles';
 const ACTIVE_MODEL_STORAGE_KEY = 'komarig_active_model_id_v1';
 const MAX_UPLOAD_DRAFTS = 12;
 
@@ -72,6 +73,11 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_DRAFTS)) {
         const draftStore = db.createObjectStore(STORE_DRAFTS, { keyPath: 'id' });
         draftStore.createIndex('createdAt', 'createdAt', { unique: false });
+      }
+      // v2: persist FileSystemFileHandle of the original PSD per model id.
+      // Only created when missing so existing stores/data are untouched.
+      if (!db.objectStoreNames.contains(STORE_PSD_HANDLES)) {
+        db.createObjectStore(STORE_PSD_HANDLES);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -400,6 +406,60 @@ export async function clearAllHistory(): Promise<void> {
   tx.objectStore(STORE_META).clear();
   tx.objectStore(STORE_PAYLOAD).clear();
   await txComplete(tx);
+}
+
+// ---------------------------------------------------------------------------
+// PSD file handle persistence (Phase 2.1)
+// Stores the FileSystemFileHandle of the original PSD per model id so the
+// handle survives a page reload and the PSD can later be overwritten in place.
+// All functions fail silently (never throw) so they cannot break the import
+// flow on browsers where structured clone of handles is unsupported
+// (e.g. Firefox / Safari).
+// ---------------------------------------------------------------------------
+
+export async function savePsdHandle(
+  modelId: string,
+  handle: FileSystemFileHandle
+): Promise<void> {
+  if (!isIndexedDbAvailable() || !modelId || !handle) return;
+  try {
+    const db = await openDb();
+    const tx = db.transaction(STORE_PSD_HANDLES, 'readwrite');
+    tx.objectStore(STORE_PSD_HANDLES).put(handle, modelId);
+    await txComplete(tx);
+  } catch (err) {
+    // Structured clone may fail for FileSystemFileHandle on some browsers.
+    console.warn('[historyStorage] Failed to persist PSD file handle:', err);
+  }
+}
+
+export async function loadPsdHandle(
+  modelId: string
+): Promise<FileSystemFileHandle | null> {
+  if (!isIndexedDbAvailable() || !modelId) return null;
+  try {
+    const db = await openDb();
+    const tx = db.transaction(STORE_PSD_HANDLES, 'readonly');
+    const handle = await requestToPromise<FileSystemFileHandle | undefined>(
+      tx.objectStore(STORE_PSD_HANDLES).get(modelId)
+    );
+    return handle ?? null;
+  } catch (err) {
+    console.warn('[historyStorage] Failed to load PSD file handle:', err);
+    return null;
+  }
+}
+
+export async function deletePsdHandle(modelId: string): Promise<void> {
+  if (!isIndexedDbAvailable() || !modelId) return;
+  try {
+    const db = await openDb();
+    const tx = db.transaction(STORE_PSD_HANDLES, 'readwrite');
+    tx.objectStore(STORE_PSD_HANDLES).delete(modelId);
+    await txComplete(tx);
+  } catch (err) {
+    console.warn('[historyStorage] Failed to delete PSD file handle:', err);
+  }
 }
 
 export async function saveUploadDraft(input: {

@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   X,
   Film,
+  FileImage,
   Package,
   ChevronDown,
   FileCode2,
@@ -162,6 +163,15 @@ import {
   importRigFromFile,
 } from './utils/rigArchive';
 import { importPsdFile } from './utils/psdImporter';
+import {
+  exportPsdFromModel,
+  savePsdBlob,
+  pickOutputDirectory,
+  saveOutputDirectoryHandle,
+  loadOutputDirectoryHandle,
+  clearOutputDirectoryHandle,
+  type FileSystemDirectoryHandleLike,
+} from './utils/psdExporter';
 import { saveCustomExpressions } from './utils/poseAndExpressionUtils';
 import { saveSmartLinks } from './utils/smartLinks';
 import { useTimelineUndoHistory } from './hooks/useTimelineUndoHistory';
@@ -986,6 +996,8 @@ export default function App() {
     handleExpandModelCanvas,
     handleAddNewPartImage,
   } = useLiveSourceReload({
+    activeModelId: model.id,
+    activeModelCreatedWith: model.createdWith,
     modelRef,
     psdInputRef,
     folderInputRef,
@@ -1630,9 +1642,56 @@ export default function App() {
     }
   }, [getTimelineBase, refreshOnionSkinGhosts]);
 
+  const [outputDirHandle, setOutputDirHandle] = useState<FileSystemDirectoryHandleLike | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadOutputDirectoryHandle().then((handle) => {
+      if (!cancelled && handle) setOutputDirHandle(handle);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleExportPsd = useCallback(async () => {
+    try {
+      const blob = await exportPsdFromModel(model, { outputName: `${model.name}.psd` });
+      let result = await savePsdBlob(blob, `${model.name}.psd`, null, outputDirHandle);
+      if (!result.saved && outputDirHandle) {
+        // Directory write failed (e.g. permission denied) — fall back to picker/download
+        result = await savePsdBlob(blob, `${model.name}.psd`);
+      }
+      if (result.saved) {
+        showToast(t('toast.psdExportSuccess', { name: model.name }));
+      }
+    } catch (err: any) {
+      showToast(err?.message || t('toast.psdExportError'));
+    }
+  }, [model, outputDirHandle, showToast, t]);
+
+  const handlePickOutputDirectory = useCallback(async () => {
+    const handle = await pickOutputDirectory();
+    if (!handle) return; // user cancelled or unsupported
+    await saveOutputDirectoryHandle(handle);
+    setOutputDirHandle(handle);
+    showToast(t('toast.outputDirSet', { name: handle.name }));
+  }, [showToast, t]);
+
+  const handleClearOutputDirectory = useCallback(async () => {
+    await clearOutputDirectoryHandle();
+    setOutputDirHandle(null);
+    showToast(t('toast.outputDirCleared'));
+  }, [showToast, t]);
+
   const handleRecordTimeline = useCallback(async (mode: TimelineExportMode = 'video') => {
     if (isTimelineRecordingRef.current) {
       await finishTimelineRecording();
+      return;
+    }
+
+    if (mode === 'psd') {
+      await handleExportPsd();
       return;
     }
 
@@ -1782,7 +1841,7 @@ export default function App() {
       audioPlayerRef.current.stop();
       showToast(err?.message || t('toast.recStopFailed'));
     }
-  }, [exportFraming, exportResolution, finishTimelineRecording, getTimelineBase, handleTimelineSeek, model.name, seamlessLoopExport, settings.editLandmarks, showToast, t]);
+  }, [exportFraming, exportResolution, finishTimelineRecording, getTimelineBase, handleExportPsd, handleTimelineSeek, model.name, seamlessLoopExport, settings.editLandmarks, showToast, t]);
 
   const handleLoadAudioFile = useCallback(async (file: File) => {
     try {
@@ -4107,6 +4166,7 @@ export default function App() {
               setCreatorOpen(true);
             }}
             onSelectHistoryRecord={handleSelectHistoryRecord}
+            onDeleteHistoryRecord={handleDeleteHistoryRecord}
             onSelectPreset={handleSelectPreset}
             onOpenHistory={() => setHistoryOpen(true)}
             onQuickImport={() => importInputRef.current?.click()}
@@ -4144,6 +4204,7 @@ export default function App() {
           setCreatorOpen(true);
         }}
         onSelectHistoryRecord={handleSelectHistoryRecord}
+        onDeleteHistoryRecord={handleDeleteHistoryRecord}
         onSelectPreset={handleSelectPreset}
         onOpenHistory={() => setHistoryOpen(true)}
         onQuickImport={() => importInputRef.current?.click()}
@@ -4892,6 +4953,51 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void handleExportPsd();
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#2A2825] hover:bg-[#F5F2EB] transition cursor-pointer"
+                >
+                  <FileImage className="w-3.5 h-3.5 shrink-0 text-[#5C5750]" />
+                  <div className="min-w-0">
+                    <div className="truncate">{t('file.exportPsd')}</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void handlePickOutputDirectory();
+                  }}
+                  className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#2A2825] hover:bg-[#F5F2EB] transition cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[#5C5750]" />
+                  <div className="min-w-0">
+                    <div className="truncate">
+                      {outputDirHandle
+                        ? t('file.outputDirLabel', { name: outputDirHandle.name })
+                        : t('file.chooseOutputDir')}
+                    </div>
+                  </div>
+                </button>
+                {outputDirHandle && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFileMenuOpen(false);
+                      void handleClearOutputDirectory();
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-[#8C867C] hover:bg-[#F5F2EB] transition cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[#8C867C]" />
+                    <div className="min-w-0">
+                      <div className="truncate">{t('file.clearOutputDir')}</div>
+                    </div>
+                  </button>
+                )}
+                <button
+                  type="button"
                   disabled={isExportingProject}
                   onClick={() => {
                     setFileMenuOpen(false);
@@ -5183,6 +5289,7 @@ onUpdatePartTint={handleUpdatePartTint}
                         setCreatorOpen(true);
                       }}
                       onSelectHistoryRecord={handleSelectHistoryRecord}
+                      onDeleteHistoryRecord={handleDeleteHistoryRecord}
                       onSelectPreset={handleSelectPreset}
                       onOpenHistory={() => setHistoryOpen(true)}
                       onQuickImport={() => importInputRef.current?.click()}
@@ -5393,8 +5500,8 @@ onUpdatePartTint={handleUpdatePartTint}
               onReorderPart={handleReorderPart}
               onExpandModelCanvas={handleExpandModelCanvas}
               onAddNewPartImage={handleAddNewPartImage}
-              canOverwriteDisk={liveLinkStatus?.kind === 'png-folder'}
-              diskTargetLabel={liveLinkStatus?.kind === 'png-folder' ? liveLinkStatus.label : null}
+              canOverwriteDisk={liveLinkStatus?.kind === 'png-folder' || liveLinkStatus?.kind === 'psd'}
+              diskTargetLabel={liveLinkStatus?.kind === 'png-folder' || liveLinkStatus?.kind === 'psd' ? liveLinkStatus.label : null}
             />
             {!paintPipOpen && (
               <button
@@ -6106,6 +6213,7 @@ onUpdatePartTint={handleUpdatePartTint}
                 setMobileSheet('none');
                 handleSelectHistoryRecord(id);
               }}
+              onDeleteHistoryRecord={handleDeleteHistoryRecord}
               onSelectPreset={(presetId) => {
                 setMobileSheet('none');
                 handleSelectPreset(presetId);

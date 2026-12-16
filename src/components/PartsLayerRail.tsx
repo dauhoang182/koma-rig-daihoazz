@@ -25,6 +25,7 @@ import {
   Unlink,
   Plus,
   GripVertical,
+  Trash2,
 } from 'lucide-react';
 import type { AvatarModel, HistoryRecordMeta, PartBlendMode, PartRole, RigPart } from '../types/rig';
 import { PART_ROLE_META } from '../engine/presets';
@@ -58,6 +59,7 @@ interface PartsLayerRailProps {
   onRegeneratePart: (part: RigPart) => Promise<void>;
   onOpenCreator: () => void;
   onSelectHistoryRecord: (id: string) => void;
+  onDeleteHistoryRecord?: (id: string) => Promise<void> | void;
   onSelectPreset: (presetId: string) => void;
   onOpenHistory: () => void;
   onQuickImport: () => void;
@@ -118,6 +120,7 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   onRegeneratePart,
   onOpenCreator,
   onSelectHistoryRecord,
+  onDeleteHistoryRecord,
   onSelectPreset,
   onOpenHistory,
   onQuickImport,
@@ -138,6 +141,8 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [showSourcePreview, setShowSourcePreview] = useState(false);
   const [showQuickSwitcher, setShowQuickSwitcher] = useState(false);
+  const [confirmDeleteRecordId, setConfirmDeleteRecordId] = useState<string | null>(null);
+  const [deletingRecordId, setDeletingRecordId] = useState<string | null>(null);
   const [showImportMenu, setShowImportMenu] = useState(false);
   const [variantsExpanded, setVariantsExpanded] = useState(true);
   const [dragOverPartId, setDragOverPartId] = useState<string | null>(null);
@@ -534,50 +539,91 @@ export const PartsLayerRail: React.FC<PartsLayerRailProps> = ({
             {historyRecords.map((rec) => {
               const active = model.id === rec.id;
               const loading = loadingRecordId === rec.id;
+              const isConfirmingDelete = confirmDeleteRecordId === rec.id;
+              const isDeleting = deletingRecordId === rec.id;
               return (
-                <button
+                <div
                   key={rec.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectHistoryRecord(rec.id);
-                    setShowQuickSwitcher(false);
-                  }}
-                  className={`w-full rounded-lg border p-1.5 flex items-center gap-2 text-left transition cursor-pointer ${
+                  className={`w-full rounded-lg border p-1.5 flex items-center gap-1.5 transition ${
                     active
                       ? 'border-[#254EDB] bg-[#EEF2FD]'
                       : 'border-[#E2DDD3] bg-white hover:border-[#254EDB]/50'
                   }`}
                 >
-                  <div className="relative w-7 h-9 rounded checker-thumb-light border border-[#DFD9CE] overflow-hidden shrink-0 flex items-center justify-center">
-                    {rec.thumbnailUrl ? (
-                      <img
-                        src={rec.thumbnailUrl}
-                        alt={rec.name}
-                        className="w-full h-full object-contain"
-                      />
-                    ) : (
-                      <ImageIcon className="w-3 h-3 text-[#BFB8AA]" />
-                    )}
-                    {loading && (
-                      <div className="absolute inset-0 bg-white/75 flex items-center justify-center">
-                        <Loader2 className="w-3 h-3 animate-spin text-[#254EDB]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDeleteRecordId(null);
+                      onSelectHistoryRecord(rec.id);
+                      setShowQuickSwitcher(false);
+                    }}
+                    className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                  >
+                    <div className="relative w-7 h-9 rounded checker-thumb-light border border-[#DFD9CE] overflow-hidden shrink-0 flex items-center justify-center">
+                      {rec.thumbnailUrl ? (
+                        <img
+                          src={rec.thumbnailUrl}
+                          alt={rec.name}
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <ImageIcon className="w-3 h-3 text-[#BFB8AA]" />
+                      )}
+                      {loading && (
+                        <div className="absolute inset-0 bg-white/75 flex items-center justify-center">
+                          <Loader2 className="w-3 h-3 animate-spin text-[#254EDB]" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[11px] font-semibold text-[#1A1917] truncate">
+                        {rec.name}
                       </div>
+                      <div className="text-[9.5px] text-[#7A746C] font-mono-num">
+                        {t('rail.partsCount', { count: rec.partCount })}
+                      </div>
+                    </div>
+                    {active && (
+                      <span className="shrink-0 rounded bg-[#254EDB] px-1.5 py-0.5 text-[9px] font-semibold text-white leading-none">
+                        {t('rail.current')}
+                      </span>
                     )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[11px] font-semibold text-[#1A1917] truncate">
-                      {rec.name}
-                    </div>
-                    <div className="text-[9.5px] text-[#7A746C] font-mono-num">
-                      {t('rail.partsCount', { count: rec.partCount })}
-                    </div>
-                  </div>
-                  {active && (
-                    <span className="shrink-0 rounded bg-[#254EDB] px-1.5 py-0.5 text-[9px] font-semibold text-white leading-none">
-                      {t('rail.current')}
-                    </span>
+                  </button>
+                  {onDeleteHistoryRecord && (
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      title={isConfirmingDelete ? 'Bấm lần nữa để xóa' : 'Xóa khỏi danh sách'}
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        if (!isConfirmingDelete) {
+                          setConfirmDeleteRecordId(rec.id);
+                          return;
+                        }
+                        setDeletingRecordId(rec.id);
+                        try {
+                          await onDeleteHistoryRecord(rec.id);
+                        } finally {
+                          setDeletingRecordId(null);
+                          setConfirmDeleteRecordId(null);
+                        }
+                      }}
+                      className={`shrink-0 rounded px-1.5 py-1 text-[9.5px] font-semibold transition cursor-pointer flex items-center justify-center ${
+                        isConfirmingDelete
+                          ? 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
+                          : 'text-[#8C867C] hover:text-[#DC2626] hover:bg-[#FEE2E2]/70'
+                      }`}
+                    >
+                      {isDeleting ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : isConfirmingDelete ? (
+                        'Xóa?'
+                      ) : (
+                        <Trash2 className="w-3 h-3" />
+                      )}
+                    </button>
                   )}
-                </button>
+                </div>
               );
             })}
 

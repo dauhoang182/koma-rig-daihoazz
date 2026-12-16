@@ -393,7 +393,7 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
   onExpandModelCanvas,
   onAddNewPartImage,
 }) => {
-  const { getPartDisplayName } = useI18n();
+  const { getPartDisplayName, t } = useI18n();
 
   const sortedParts = useMemo(
     () => [...model.parts].sort((a, b) => b.zIndex - a.zIndex),
@@ -3517,7 +3517,13 @@ export const PaintWorkspace: React.FC<PaintWorkspaceProps> = ({
             ) : (
               <Save className="w-3.5 h-3.5 text-[#7A746C]" />
             )}
-            <span>{canOverwriteDisk ? 'Ghi đè file PNG' : 'Lưu file PNG'}</span>
+            <span>
+              {canOverwriteDisk
+                ? diskTargetLabel?.toLowerCase().endsWith('.psd')
+                  ? t('paint.overwritePsd')
+                  : 'Ghi đè file PNG'
+                : 'Lưu file PNG'}
+            </span>
           </button>
         </footer>
       </aside>

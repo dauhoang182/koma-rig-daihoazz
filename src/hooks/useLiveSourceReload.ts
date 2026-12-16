@@ -1,7 +1,8 @@
 import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AvatarModel, HistoryRecordMeta } from '../types/rig';
-import { saveHistoryModel } from '../services/historyStorage';
+import { useI18n } from '../i18n/I18nContext';
+import { loadPsdHandle, saveHistoryModel, savePsdHandle } from '../services/historyStorage';
 import {
   importPngFileList,
   importPngFolderHandle,
@@ -18,8 +19,11 @@ import {
   LiveSourceWatcher,
   mergeHotReloadModel,
 } from '../utils/liveSourceWatcher';
+import { exportPsdFromModel, savePsdBlob } from '../utils/psdExporter';
 
 export interface UseLiveSourceReloadOptions {
+  activeModelId: string;
+  activeModelCreatedWith?: AvatarModel['createdWith'];
   modelRef: React.MutableRefObject<AvatarModel>;
   psdInputRef: React.RefObject<HTMLInputElement | null>;
   folderInputRef: React.RefObject<HTMLInputElement | null>;
@@ -35,6 +39,8 @@ export interface UseLiveSourceReloadOptions {
 
 export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
   const {
+    activeModelId,
+    activeModelCreatedWith,
     modelRef,
     psdInputRef,
     folderInputRef,
@@ -47,10 +53,14 @@ export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
     schedulePersistModelEdit,
     showToast,
   } = options;
+  const { t } = useI18n();
 
   const [liveLinkStatus, setLiveLinkStatus] = useState<LiveLinkStatus | null>(null);
   const liveWatcherRef = useRef<LiveSourceWatcher | null>(null);
   const liveLinkedModelIdRef = useRef<string | null>(null);
+  // Tracks model ids we already attempted to restore a persisted PSD handle for,
+  // so the restore effect below never loops or re-attaches for the same model.
+  const psdHandleRestoreAttemptedRef = useRef<Set<string>>(new Set());
 
   const disconnectLiveLink = useCallback(
     (silent = false) => {
@@ -167,6 +177,31 @@ export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
     [modelRef, schedulePersistModelEdit, setModel, showToast]
   );
 
+  // Phase 2.2: when a PSD-based model is (re)loaded (e.g. restored from history
+  // after a page reload), re-attach the live watcher using the persisted PSD
+  // file handle. Runs whenever activeModelId changes and skips silently when no handle exists.
+  useEffect(() => {
+    if (!activeModelId || activeModelCreatedWith !== 'psd') return;
+    if (liveWatcherRef.current && liveLinkedModelIdRef.current === activeModelId) return;
+    if (psdHandleRestoreAttemptedRef.current.has(activeModelId)) return;
+    psdHandleRestoreAttemptedRef.current.add(activeModelId);
+    let cancelled = false;
+    void (async () => {
+      const handle = await loadPsdHandle(activeModelId);
+      if (cancelled || !handle) return;
+      if (liveWatcherRef.current && liveLinkedModelIdRef.current === activeModelId) return;
+      if (modelRef.current?.id !== activeModelId) return;
+      attachLiveWatcher(activeModelId, {
+        kind: 'psd',
+        label: handle.name,
+        handle,
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeModelId, activeModelCreatedWith, attachLiveWatcher, modelRef]);
+
   const handleLiveReloadNow = useCallback(() => {
     void liveWatcherRef.current?.reloadNow();
   }, []);
@@ -201,6 +236,9 @@ export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
         label: picked.handle.name,
         handle: picked.handle,
       });
+      // Phase 2.2: persist the original PSD handle so it can be restored when
+      // this model is reloaded from history. savePsdHandle never throws.
+      await savePsdHandle(res.model.id, picked.handle as FileSystemFileHandle);
       setHistoryOpen(false);
       const groupNote =
         res.variantGroups.length > 0 ? `, ${res.variantGroups.length} nhóm biến thể` : '';
@@ -392,13 +430,17 @@ export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
         const nextUrl = URL.createObjectURL(blob);
         const oldUrl = targetPart.imageUrl;
 
-        setModel((m) => {
-          const next: AvatarModel = {
-            ...m,
-            parts: m.parts.map((p) =>
-              p.id === partId ? { ...p, imageUrl: nextUrl, bounds } : p
-            ),
-          };
+        // Compute the updated model synchronously and update modelRef immediately
+        // so callers like handleSavePaintedPartToDisk never read a stale model.
+        const next: AvatarModel = {
+          ...curr,
+          parts: curr.parts.map((p) =>
+            p.id === partId ? { ...p, imageUrl: nextUrl, bounds } : p
+          ),
+        };
+        modelRef.current = next;
+
+        setModel(() => {
           schedulePersistModelEdit(next);
           return next;
         });
@@ -412,14 +454,28 @@ export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
             }
           }, 2000);
         }
-        if (!silent) {
+
+        // Only write back to the original PSD on manual "Apply" (silent === false).
+        // When silent === true (autoSync per stroke, or handleSavePaintedPartToDisk),
+        // disk writing is handled by the caller to avoid heavy per-stroke PSD exports.
+        if (!silent && liveLinkStatus?.kind === 'psd' && liveWatcherRef.current) {
+          const result = await liveWatcherRef.current.writePsdFromModel(next);
+          if (result.written) {
+            showToast(t('toast.psdOverwriteSuccess', { name: targetPart.name }));
+          } else if (result.reason === 'permission-denied') {
+            showToast(t('toast.psdOverwritePermissionDenied'));
+          } else if (result.reason !== 'aborted') {
+            console.warn('[LiveSource] writePsdFromModel failed:', result.reason);
+            showToast(t('toast.psdOverwriteFailed', { reason: result.reason || 'lỗi không rõ' }));
+          }
+        } else if (!silent) {
           showToast(`Đã áp dụng nét vẽ vào lớp "${targetPart.name}"`);
         }
       } catch (err: any) {
         if (!silent) showToast(err?.message || 'Không thể áp dụng nét vẽ.');
       }
     },
-    [modelRef, schedulePersistModelEdit, setModel, showToast]
+    [modelRef, schedulePersistModelEdit, setModel, showToast, liveLinkStatus?.kind, t]
   );
 
   const handleSavePaintedPartToDisk = useCallback(
@@ -441,6 +497,35 @@ export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
             showToast(`Đã ghi đè trực tiếp file "${written}" & cập nhật Rig`);
             return;
           }
+        }
+
+        // PSD source: overwrite the original PSD file via the live watcher handle.
+        // Read modelRef.current AFTER handleApplyPaintedCanvas so we never write a stale model.
+        if (watcher && liveLinkStatus?.kind === 'psd') {
+          const updatedModel = modelRef.current;
+          const result = await watcher.writePsdFromModel(updatedModel);
+          if (result.written) {
+            showToast(t('toast.psdOverwriteSuccessRig'));
+            return;
+          }
+          if (result.reason === 'permission-denied') {
+            // Fallback: let the user save a new PSD copy via picker/download
+            try {
+              const psdBlob = await exportPsdFromModel(updatedModel);
+              const suggestedName = `${(liveLinkStatus.label || 'rig').replace(/[^a-zA-Z0-9_-]+/g, '_')}.psd`;
+              const saved = await savePsdBlob(psdBlob, suggestedName);
+              if (saved.saved) {
+                showToast(t('toast.psdOverwritePermissionDeniedCopy'));
+              } else {
+                showToast(t('toast.psdOverwriteCopyFailed'));
+              }
+            } catch (fallbackErr: any) {
+              showToast(fallbackErr?.message || t('toast.psdOverwriteFailedShort'));
+            }
+            return;
+          }
+          // Other failure reasons: fall through to PNG save picker below
+          console.warn('[LiveSource] writePsdFromModel failed:', result.reason);
         }
 
         const safeName = `${(targetPart.name || targetPart.id).replace(/[^a-zA-Z0-9_-]+/g, '_')}.png`;
@@ -474,7 +559,7 @@ export function useLiveSourceReload(options: UseLiveSourceReloadOptions) {
         showToast(err?.message || 'Không thể ghi file PNG.');
       }
     },
-    [handleApplyPaintedCanvas, liveLinkStatus?.kind, modelRef, showToast]
+    [handleApplyPaintedCanvas, liveLinkStatus?.kind, modelRef, showToast, t]
   );
 
   const handleExpandModelCanvas = useCallback(

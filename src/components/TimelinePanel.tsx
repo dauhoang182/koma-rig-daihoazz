@@ -78,7 +78,7 @@ import type { LoadedAudioTrack } from '../engine/audioTimeline';
 import { Tip } from './ui/Tip';
 
 export type TimelineLayoutMode = 'portrait-right' | 'portrait-left' | 'classic';
-export type TimelineExportMode = 'video' | 'alpha' | 'png-seq' | 'png-folder' | 'gif' | 'webp';
+export type TimelineExportMode = 'video' | 'alpha' | 'png-seq' | 'png-folder' | 'gif' | 'webp' | 'psd';
 
 function clonePinOffsets(
   pinOffsets?: Record<string, PinOffsetOverride>
