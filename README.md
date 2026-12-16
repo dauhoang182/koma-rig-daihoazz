@@ -1,19 +1,16 @@
 <div align="center">
 
-# KomaRig
+# KomaRig — Daihoazz Extended Edition (v4.3)
 
-**AI 2D 插画自动拆件与实时绑骨工作台**  
-*AI-Powered 2D Character Layer Decomposition, Real-Time Rigging & Physics Workbench*
+**Extended 2D Puppet Rigging, Timeline NLE, Paint Studio & Live PSD Workbench**  
+*Actively developed fork & major feature extension of [`haskaomni/koma-rig`](https://github.com/haskaomni/koma-rig) (MIT License) maintained by **daihoazz***
 
-[![Live Demo](https://img.shields.io/badge/Live_Demo-koma.vibeshell.ai-F38020?logo=cloudflare&logoColor=white)](https://koma.vibeshell.ai)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![Gemini](https://img.shields.io/badge/Model-Gemini_Nano_Banana_3-4285F4?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](./LICENSE)
-
-**在线体验（Live Demo）**：[https://koma.vibeshell.ai](https://koma.vibeshell.ai) ｜ **实时演示视频（Demo Video）**：[观看「哥特双马尾少女」完整演示 (MP4)](https://file.vibeshell.ai/f/15/5lL9WRS.mp4)
 
 <br />
 
@@ -23,7 +20,23 @@
 
 ---
 
-## 简介
+## What's New in This Extended Edition (v2.0 → v4.3)
+
+Built on top of the original MIT-licensed **KomaRig** by `haskaomni`, this fork adds a full browser-based 2D animation, touch-up painting, and live PSD round-trip studio:
+
+* **Pro NLE Timeline & Deliver Workspace (`v2.0 – v3.5`)**: Multi-track keyframe timeline, curves, onion-skinning, audio track sync/trim, baked physics, seamless loop export, and dedicated Deliver workspace (`WebM`, `GIF`, `WebP`, `PNG Sequence`, `PSD`).
+* **Paint Touch-up Studio (`v4.0 – v4.1`)**: Non-destructive in-browser layer painting/inpainting workspace with eyedropper, brush/eraser tools, mask support, and live sync back to the rig stage.
+* **Anime Lab & Post-FX (`v3.5 – v4.0`)**: Real-time interior Line Boil, Genga / Cel 90s post-processing filters, and S-curve gust physics.
+* **Advanced Rigging & Bone Chains (`v4.1 – v4.2`)**: After Effects-style FK Bone Chains, 9th Waist Pivot Landmark with smart auto-detection, 1-click 9-Landmark Auto-Calibration, mesh density inspector, and 1-step drag undo.
+* **Full PSD Round-Trip & Live Overwrite (`v4.3`)**:
+  * Browser-native layered `.psd` export (`ag-psd`) preserving full-canvas layer coordinates, opacity, visibility, and blend modes.
+  * Persistent default output directory via File System Access API + IndexedDB.
+  * Direct overwrite back to the original `.psd` file on disk after Paint Studio touch-ups, with automatic handle restoration across reloads.
+* **Instant Persistence & Quick Management (`v4.1 – v4.3`)**: Synchronous `localStorage` + IndexedDB rig/timeline/viewer persistence across reloads, plus inline delete in the Quick Character Switcher.
+
+---
+
+## Original Project Overview (Upstream)
 
 **KomaRig**（名称源自日语动画术语「コマ *koma*」与骨骼绑定 *Rig*）是一款面向二次元立绘与虚拟形象创作者的开源 Web 工作台。
 
